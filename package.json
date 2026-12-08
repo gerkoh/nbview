@@ -1,0 +1,19 @@
+{
+  "name": "nbview",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node app.ts",
+    "test": "node test.ts",
+    "build": "scriptc build app.ts -o app",
+    "start": "./app"
+  },
+  "dependencies": {
+    "tui": "latest"
+  },
+  "devDependencies": {
+    "scriptc": "latest"
+  },
+  "description": "Read Jupyter notebooks in the terminal, and preview them in yazi",
+  "license": "MIT"
+}

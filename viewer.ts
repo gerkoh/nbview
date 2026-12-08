@@ -1,0 +1,784 @@
+// The notebook viewer: layout, collapsing, search and the outline, as a view and a keys handler
+// that app.ts runs in the terminal and test.ts runs headless.
+import {
+  createImage,
+  createMarkdown,
+  drawImage,
+  drawLines,
+  type Frame,
+  freeImage,
+  type Image,
+  Input,
+  type Key,
+  type Line,
+  Listbox,
+  matchesShortcut,
+  mergeStyles,
+  paint,
+  type Rect,
+  ScrollArea,
+  split,
+  type StyleInput,
+  text,
+  truncate,
+  widthOf,
+  wrap,
+} from "tui"
+import { parseTable } from "./html.ts"
+import { type Decoded, decodePng } from "./png.ts"
+
+// ---------- notebook model ----------
+
+export interface Output {
+  output_type: string
+  text?: string | string[]
+  name?: string
+  data?: Record<string, string | string[]>
+  ename?: string
+  evalue?: string
+  traceback?: string[]
+  execution_count?: number | null
+}
+export interface Cell {
+  cell_type: "code" | "markdown" | "raw"
+  source: string | string[]
+  outputs?: Output[]
+  execution_count?: number | null
+}
+export interface Notebook {
+  cells: Cell[]
+  metadata?: any
+}
+
+const joined = (value: string | string[] | undefined) => (Array.isArray(value) ? value.join("") : (value ?? ""))
+const stripAnsi = (value: string) => value.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
+const lineText = (line: Line) => line.map((span) => span.text).join("")
+
+// ---------- palette ----------
+
+const plain: StyleInput = {}
+const bar: StyleInput = { bg: "#21262d", fg: "#c9d1d9" }
+const accent = {
+  code: { fg: "#58a6ff", bold: true } as StyleInput,
+  markdown: { fg: "#8b949e" } as StyleInput,
+  out: { fg: "#d29922", bold: true } as StyleInput,
+  error: { fg: "#f85149" } as StyleInput,
+  stderr: { fg: "#e3b341" } as StyleInput,
+  muted: { fg: "#6e7681" } as StyleInput,
+  current: { bg: "#1f2937", fg: "#f0f6fc", bold: true } as StyleInput,
+  match: { bg: "#5a4a12", fg: "#f0f6fc" } as StyleInput,
+  matchCurrent: { bg: "#d29922", fg: "#0d1117", bold: true } as StyleInput,
+  tableHead: { bold: true } as StyleInput,
+}
+const syntax: Record<string, StyleInput> = {
+  keyword: { fg: "#ff7b72" },
+  string: { fg: "#a5d6ff" },
+  comment: { fg: "#8b949e", italic: true },
+  number: { fg: "#79c0ff" },
+  builtin: { fg: "#d2a8ff" },
+  decorator: { fg: "#d2a8ff" },
+  plain: {},
+}
+
+// ---------- Python highlighting ----------
+
+const KEYWORDS = new Set(
+  "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case".split(
+    " ",
+  ),
+)
+const BUILTINS = new Set(
+  "print len range self super isinstance int float str list dict set tuple type enumerate zip map filter sum min max abs open".split(
+    " ",
+  ),
+)
+const TOKEN =
+  /(#.*$)|("""[\s\S]*?"""|'''[\s\S]*?'''|[rbfuRBFU]{0,2}"(?:\\.|[^"\\\n])*"|[rbfuRBFU]{0,2}'(?:\\.|[^'\\\n])*')|(@[\w.]+)|(\b\d[\d_]*\.?\d*(?:e[+-]?\d+)?\b)|([A-Za-z_]\w*)/gm
+
+/** Python source as [text, kind] tokens, one array per source line. */
+function highlight(source: string): [string, string][][] {
+  const tokens: [string, string][] = []
+  let last = 0
+  for (const match of source.matchAll(TOKEN)) {
+    if (match.index! > last) tokens.push([source.slice(last, match.index), "plain"])
+    const [whole, comment, string, decorator, number, word] = match
+    const kind = comment
+      ? "comment"
+      : string
+        ? "string"
+        : decorator
+          ? "decorator"
+          : number
+            ? "number"
+            : word && KEYWORDS.has(word)
+              ? "keyword"
+              : word && BUILTINS.has(word)
+                ? "builtin"
+                : "plain"
+    tokens.push([whole, kind])
+    last = match.index! + whole.length
+  }
+  if (last < source.length) tokens.push([source.slice(last), "plain"])
+  const lines: [string, string][][] = [[]]
+  for (const [value, kind] of tokens) {
+    value.split("\n").forEach((part, i) => {
+      if (i > 0) lines.push([])
+      if (part) lines.at(-1)!.push([part, kind])
+    })
+  }
+  return lines
+}
+
+// ---------- per-cell blocks, laid out once per width ----------
+
+interface ImageBlock {
+  start: number // row within its part
+  rows: number
+  columns: number
+  source: Decoded
+  key: string
+}
+interface CellBlock {
+  source: Line[]
+  outputs: Line[]
+  images: ImageBlock[] // inside outputs
+  outputCount: number
+}
+type Part = "source" | "outputs"
+interface Match {
+  cell: number
+  part: Part
+  row: number
+  column: number // in characters of the row's text
+  length: number
+}
+
+/** `chrome: false` draws only the notebook, every row of it, for printing (the yazi preview). */
+export function createViewer(notebook: Notebook, name: string, onQuit: () => void, { chrome = true } = {}) {
+  const cells = notebook.cells
+  const language: string =
+    notebook.metadata?.kernelspec?.language ?? notebook.metadata?.language_info?.name ?? "python"
+
+  const decoded = new Map<Output, Decoded | null>()
+  for (const cell of cells) {
+    for (const output of cell.outputs ?? []) {
+      const png = output.data?.["image/png"]
+      if (png) decoded.set(output, decodePng(Buffer.from(joined(png).replace(/\s/g, ""), "base64")))
+    }
+  }
+
+  // Markdown headings: the level and title of the first heading in each markdown cell.
+  const headings = cells.map((cell) => {
+    if (cell.cell_type !== "markdown") return null
+    const found = /^(#{1,6})\s+(.+)$/m.exec(joined(cell.source))
+    return found ? { level: found[1].length, title: found[2].replace(/[*_`]/g, "").trim() } : null
+  })
+  /** The cell after the last one in the section a heading cell starts. */
+  const sectionEnd = (index: number) => {
+    const level = headings[index]!.level
+    for (let j = index + 1; j < cells.length; j++) {
+      if (headings[j] && headings[j]!.level <= level) return j
+    }
+    return cells.length
+  }
+
+  // ---------- view state ----------
+  const collapsed = new Set<number>() // cells drawn as their header only
+  const outputsHidden = new Set<number>()
+  const folded = new Set<number>() // heading cells whose section is hidden
+  let blocks: CellBlock[] = []
+  let blockWidth = -1
+  let offset = 0
+  // The cell last jumped to, which stays current even when the view can't scroll it to the top.
+  let pinned: number | null = null
+  let viewRows = 1
+  let crops = new Map<string, Image>()
+
+  let searching = false // the search field is open
+  let query = ""
+  let matches: Match[] = []
+  let matchIndex = -1
+  let showOutline = false
+  let focusWanted: string | null = null
+
+  // ---------- layout ----------
+
+  function layoutBlocks(frame: Frame, width: number): CellBlock[] {
+    const s = (input: StyleInput) => frame.styles.style(input)
+    const markdown = createMarkdown(frame.styles, frame.theme)
+    const body = Math.max(10, width - 2) // after the "│ " rail
+    const rail = (style: StyleInput) => ({ text: "│ ", style: s(style) })
+
+    return cells.map((cell, index): CellBlock => {
+      const source: Line[] = []
+      const outputs: Line[] = []
+      const images: ImageBlock[] = []
+      const plainBlock = (into: Line[], value: string, style: StyleInput, railStyle: StyleInput) => {
+        for (const row of value.replace(/\n$/, "").split("\n")) {
+          for (const piece of row === "" ? [""] : wrap(row, body)) {
+            into.push([rail(railStyle), { text: piece, style: s(style) }])
+          }
+        }
+      }
+
+      if (cell.cell_type === "markdown") {
+        source.push(...markdown.lines(joined(cell.source), width))
+      } else if (cell.cell_type === "raw") {
+        plainBlock(source, joined(cell.source), accent.muted, accent.muted)
+      } else {
+        for (const tokens of highlight(joined(cell.source))) {
+          let row: Line = [rail(accent.code)]
+          let used = 0
+          for (const [value, kind] of tokens) {
+            let rest = value
+            while (rest) {
+              const piece = truncate(rest, body - used, "") || rest.slice(0, 1)
+              row.push({ text: piece, style: s(syntax[kind]) })
+              used += widthOf(piece)
+              rest = rest.slice(piece.length)
+              if (used >= body && rest) {
+                source.push(row)
+                row = [rail(accent.code)]
+                used = 0
+              }
+            }
+          }
+          source.push(row)
+        }
+        for (const output of cell.outputs ?? []) {
+          if (output.output_type === "stream") {
+            plainBlock(outputs, stripAnsi(joined(output.text)), output.name === "stderr" ? accent.stderr : plain, accent.muted)
+            continue
+          }
+          if (output.output_type === "error") {
+            outputs.push([
+              rail(accent.error),
+              { text: `${output.ename}: ${output.evalue}`, style: s({ ...accent.error, bold: true }) },
+            ])
+            plainBlock(outputs, stripAnsi((output.traceback ?? []).join("\n")), accent.error, accent.error)
+            continue
+          }
+          if (output.output_type === "execute_result") {
+            outputs.push([{ text: `  Out[${output.execution_count ?? " "}]:`, style: s(accent.out) }])
+          }
+          const image = decoded.get(output)
+          const table = output.data?.["text/html"] ? parseTable(joined(output.data["text/html"])) : null
+          if (image) {
+            // A terminal cell is about twice as tall as it is wide.
+            let columns = Math.min(body, Math.round(image.width / 8))
+            let rows = Math.max(1, Math.round((columns * image.height) / image.width / 2))
+            if (rows > 28) {
+              rows = 28
+              columns = Math.round((rows * 2 * image.width) / image.height)
+            }
+            images.push({ start: outputs.length, rows, columns, source: image, key: `${index}:${images.length}` })
+            for (let i = 0; i < rows; i++) outputs.push([rail(accent.out)])
+          } else if (output.data?.["image/png"]) {
+            plainBlock(outputs, "[image/png that nbview could not decode]", accent.muted, accent.out)
+          } else if (table) {
+            outputs.push(...tableLines(table.header, table.body, body).map((line) => [rail(accent.out), ...line.map((span) => ({ text: span.text, style: s(span.style) }))]))
+            if (table.after) plainBlock(outputs, table.after, accent.muted, accent.out)
+          } else {
+            plainBlock(outputs, stripAnsi(joined(output.data?.["text/plain"])), plain, accent.out)
+          }
+        }
+      }
+      return { source, outputs, images, outputCount: cell.outputs?.length ?? 0 }
+    })
+  }
+
+  /** A table as rows of [text, style] spans, its columns fitted into `width`. */
+  function tableLines(header: string[][], rows: string[][], width: number) {
+    const all = [...header, ...rows]
+    const count = Math.max(...all.map((row) => row.length))
+    const widths = Array.from({ length: count }, (_, c) => Math.min(24, Math.max(1, ...all.map((row) => widthOf(row[c] ?? "")))))
+    // Keep the columns that fit; the rest become one "…" column.
+    let shown = 0
+    let used = 0
+    while (shown < count && used + widths[shown] + 3 <= width - 4) used += widths[shown++] + 3
+    const clipped = shown < count
+    const numeric = (value: string) => /^-?[\d.,]+(e[+-]?\d+)?%?$/i.test(value)
+    const cellText = (value: string, c: number) => {
+      const fitted = truncate(value, widths[c])
+      const pad = " ".repeat(widths[c] - widthOf(fitted))
+      return numeric(value) ? pad + fitted : fitted + pad
+    }
+    const render = (row: string[], style: StyleInput) => {
+      const parts = row.slice(0, shown).map((value, c) => cellText(value, c))
+      while (parts.length < shown) parts.push(" ".repeat(widths[parts.length]))
+      return [
+        { text: parts.join(" │ ") + (clipped ? " │ …" : ""), style },
+      ]
+    }
+    const rule = [{ text: widths.slice(0, shown).map((w) => "─".repeat(w)).join("─┼─") + (clipped ? "─┼──" : ""), style: accent.muted }]
+    const lines: { text: string; style: StyleInput }[][] = []
+    for (const row of header) lines.push(render(row, accent.tableHead))
+    if (header.length) lines.push(rule)
+    for (const row of rows) lines.push(render(row, plain))
+    return lines
+  }
+
+  // ---------- assembling what's shown ----------
+
+  interface Shown {
+    lines: Line[]
+    cellRow: Map<number, number> // cell → its header row (visible cells only)
+    partRow: Map<string, number> // `${cell}:${part}` → first row of that part
+    headerRows: Map<number, number> // header row → cell
+    images: ImageBlock[] // with absolute starts
+  }
+  let shown: Shown = { lines: [], cellRow: new Map(), partRow: new Map(), headerRows: new Map(), images: [] }
+
+  const hidden = (index: number) => {
+    for (const h of folded) if (h < index && index < sectionEnd(h)) return true
+    return false
+  }
+
+  function summary(index: number) {
+    const first = joined(cells[index].source).split("\n").find((line) => line.trim()) ?? ""
+    return cells[index].cell_type === "markdown" ? first.replace(/^#+\s*/, "").trim() : first.trim()
+  }
+
+  function assemble(frame: Frame) {
+    const s = (input: StyleInput) => frame.styles.style(input)
+    const lines: Line[] = []
+    const cellRow = new Map<number, number>()
+    const partRow = new Map<string, number>()
+    const headerRows = new Map<number, number>()
+    const images: ImageBlock[] = []
+    cells.forEach((cell, index) => {
+      if (hidden(index)) return
+      const block = blocks[index]
+      const isCollapsed = collapsed.has(index) || folded.has(index)
+      const label =
+        cell.cell_type === "code" ? `In [${cell.execution_count ?? " "}]` : cell.cell_type === "markdown" ? "markdown" : "raw"
+      const style = cell.cell_type === "code" ? accent.code : accent.markdown
+      const header: Line = [{ text: `${isCollapsed ? "▸" : "▾"} [${index + 1}] ${label}`, style: s(style) }]
+      if (folded.has(index)) {
+        const count = sectionEnd(index) - index - 1
+        header.push({ text: `  ${headings[index]!.title}`, style: s({ bold: true }) })
+        header.push({ text: `  ⋯ ${count} cell${count === 1 ? "" : "s"} folded`, style: s(accent.muted) })
+      } else if (isCollapsed) {
+        header.push({ text: `  ${summary(index)}`, style: s(accent.muted) })
+        header.push({ text: `  ⋯ ${block.source.length} line${block.source.length === 1 ? "" : "s"}`, style: s(accent.muted) })
+      }
+      cellRow.set(index, lines.length)
+      headerRows.set(lines.length, index)
+      lines.push(header)
+      if (!isCollapsed) {
+        partRow.set(`${index}:source`, lines.length)
+        lines.push(...block.source)
+        if (block.outputs.length && outputsHidden.has(index)) {
+          lines.push([
+            { text: "│ ", style: s(accent.out) },
+            { text: `⋯ ${block.outputCount} output${block.outputCount === 1 ? "" : "s"} hidden (o to show)`, style: s(accent.muted) },
+          ])
+        } else if (block.outputs.length) {
+          partRow.set(`${index}:outputs`, lines.length)
+          for (const image of block.images) images.push({ ...image, start: lines.length + image.start })
+          lines.push(...block.outputs)
+        }
+      }
+      lines.push([])
+    })
+    shown = { lines, cellRow, partRow, headerRows, images }
+  }
+
+  // ---------- navigation ----------
+
+  const maxOffset = () => Math.max(0, shown.lines.length - viewRows)
+  const clamp = (row: number) => Math.max(0, Math.min(row, maxOffset()))
+
+  /** The cell whose header is at or above the top row. */
+  function currentCell() {
+    if (pinned !== null && shown.cellRow.has(pinned)) return pinned
+    let cell = 0
+    for (const [row, index] of shown.headerRows) if (row <= offset) cell = index
+    return cell
+  }
+
+  function visibleCells() {
+    return [...shown.cellRow.keys()]
+  }
+
+  function jumpCell(direction: 1 | -1) {
+    const list = visibleCells()
+    const here = list.indexOf(currentCell())
+    const top = shown.cellRow.get(list[here])!
+    const target = direction === 1 ? list[Math.min(here + 1, list.length - 1)] : list[offset > top ? here : Math.max(0, here - 1)]
+    offset = clamp(shown.cellRow.get(target)!)
+    pinned = target
+  }
+
+  /** Unfolds whatever hides a cell and redraws the shown lines. */
+  function reveal(frame: Frame, index: number, part?: Part) {
+    for (const h of [...folded]) if (h < index && index < sectionEnd(h)) folded.delete(h)
+    if (part) {
+      collapsed.delete(index)
+      folded.delete(index)
+      if (part === "outputs") outputsHidden.delete(index)
+    }
+    assemble(frame)
+  }
+
+  function goToCell(frame: Frame, index: number) {
+    reveal(frame, index)
+    offset = clamp(shown.cellRow.get(index) ?? 0)
+    pinned = index
+  }
+
+  /** Keeps the current cell at the top after the shown lines change. */
+  function keepCell(frame: Frame, cell: number, change: () => void) {
+    change()
+    assemble(frame)
+    offset = clamp(shown.cellRow.get(cell) ?? offset)
+    pinned = cell
+  }
+
+  // ---------- search ----------
+
+  function runSearch() {
+    matches = []
+    matchIndex = -1
+    const needle = query.toLowerCase()
+    if (!needle) return
+    blocks.forEach((block, cell) => {
+      for (const part of ["source", "outputs"] as const) {
+        block[part].forEach((line, row) => {
+          const hay = lineText(line).toLowerCase()
+          for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + needle.length)) {
+            matches.push({ cell, part, row, column: at, length: needle.length })
+          }
+        })
+      }
+    })
+  }
+
+  function showMatch(frame: Frame, index: number) {
+    if (!matches.length) return
+    matchIndex = (index + matches.length) % matches.length
+    const match = matches[matchIndex]
+    reveal(frame, match.cell, match.part)
+    const row = (shown.partRow.get(`${match.cell}:${match.part}`) ?? 0) + match.row
+    // Leave the match a third of the way down unless it's already in view.
+    if (row < offset || row >= offset + viewRows) offset = clamp(row - Math.floor(viewRows / 3))
+    pinned = match.cell
+  }
+
+  /** The first match at or after the top row, so typing doesn't jump backwards. */
+  function firstMatchFromHere(frame: Frame) {
+    const from = currentCell()
+    const index = matches.findIndex((m) => m.cell >= from)
+    showMatch(frame, index === -1 ? 0 : index)
+  }
+
+  function drawMatches(frame: Frame, rect: Rect, from: number) {
+    matches.forEach((match, i) => {
+      const start = shown.partRow.get(`${match.cell}:${match.part}`)
+      if (start === undefined) return
+      const row = start + match.row
+      if (row < from || row >= from + rect.rows) return
+      const value = lineText(shown.lines[row])
+      const x = rect.x + widthOf(value.slice(0, match.column))
+      text(frame, x, rect.y + row - from, value.slice(match.column, match.column + match.length), i === matchIndex ? accent.matchCurrent : accent.match, rect)
+    })
+  }
+
+  // ---------- images ----------
+
+  function drawImages(frame: Frame, rect: Rect, from: number) {
+    const next = new Map<string, Image>()
+    for (const block of shown.images) {
+      const top = Math.max(block.start, from)
+      const bottom = Math.min(block.start + block.rows, from + rect.rows)
+      if (top >= bottom) continue
+      const a = top - block.start
+      const b = bottom - block.start
+      const key = `${block.key}:${a}:${b}`
+      let image = crops.get(key)
+      if (!image) {
+        // Only the rows in view: a cropped copy, so a partly scrolled plot keeps its scale.
+        const { width, height, pixels } = block.source
+        const y0 = Math.floor((a * height) / block.rows)
+        const y1 = Math.max(y0 + 1, Math.floor((b * height) / block.rows))
+        image = createImage(pixels.slice(y0 * width * 4, y1 * width * 4), width, y1 - y0)
+      }
+      next.set(key, image)
+      drawImage(frame, { x: rect.x + 2, y: rect.y + (top - from), columns: block.columns, rows: b - a }, image)
+    }
+    for (const [key, image] of crops) if (!next.has(key)) freeImage(frame, image)
+    crops = next
+  }
+
+  // ---------- drawing ----------
+
+  const outlineItems = headings.flatMap((heading, index) =>
+    heading ? [{ value: String(index), label: `${"  ".repeat(heading.level - 1)}${heading.title}` }] : [],
+  )
+
+  function view(frame: Frame) {
+    paint(frame, frame.rect, plain)
+    if (!chrome) {
+      printView(frame)
+      return
+    }
+    const [header, main, status] = split(frame.rect, "rows", [1, -1, 1])
+    let [outlineRect, body] = [null as Rect | null, main]
+    if (showOutline && outlineItems.length) {
+      ;[outlineRect, body] = split(main, "columns", [Math.min(36, Math.floor(main.columns / 3)), -1], 1)
+    }
+    const page: Rect = {
+      x: body.x + 2,
+      y: body.y + 1,
+      columns: Math.max(20, body.columns - 4),
+      rows: Math.max(1, body.rows - 1),
+    }
+    const width = Math.min(page.columns - 1, 120)
+    viewRows = page.rows
+    if (blockWidth !== width) {
+      const cell = blocks.length ? currentCell() : 0
+      blocks = layoutBlocks(frame, width)
+      blockWidth = width
+      assemble(frame)
+      runSearch()
+      offset = shown.cellRow.get(cell) ?? 0
+    }
+    offset = clamp(offset)
+
+    // Header bar.
+    paint(frame, header, bar)
+    const title = ` ${name} `
+    text(frame, 1, header.y, title, mergeStyles(bar, { bold: true }))
+    text(frame, 1 + widthOf(title), header.y, `· ${cells.length} cells · ${language}`, mergeStyles(bar, accent.muted))
+
+    // The search field comes first, so it takes the focus when it opens.
+    const [statusLeft] = split(status, "columns", [-1])
+    if (searching) {
+      paint(frame, status, bar)
+      text(frame, 0, status.y, " / ", mergeStyles(bar, accent.out))
+      Input.Root(
+        frame,
+        {
+          id: "search",
+          label: "Search",
+          value: query,
+          placeholder: "search the notebook",
+          onValueChange: (value) => {
+            query = value
+            runSearch()
+            firstMatchFromHere(frame)
+          },
+          onSubmit: () => {
+            searching = false
+            focusWanted = "notebook"
+            frame.redraw()
+          },
+        },
+        (root) => Input.Field(root, { x: 3, y: status.y, columns: Math.max(10, status.columns - 24), rows: 1 }),
+      )
+    }
+
+    // Outline panel.
+    if (outlineRect) {
+      paint(frame, outlineRect, bar)
+      text(frame, outlineRect.x + 1, outlineRect.y, "Outline", mergeStyles(bar, { bold: true }))
+      const current = currentCell()
+      let section = outlineItems[0].value
+      for (const item of outlineItems) if (Number(item.value) <= current) section = item.value
+      Listbox.Root(
+        frame,
+        {
+          id: "outline",
+          label: "Outline",
+          items: outlineItems,
+          value: section,
+          onValueChange: (value) => {
+            goToCell(frame, Number(value))
+            focusWanted = "notebook"
+          },
+        },
+        (root) => Listbox.Content(root, { ...outlineRect!, y: outlineRect!.y + 2, rows: outlineRect!.rows - 2 }),
+      )
+    }
+
+    // The notebook.
+    ScrollArea.Root(
+      frame,
+      {
+        id: "notebook",
+        label: "Notebook",
+        total: shown.lines.length,
+        offset,
+        onOffsetChange: (value, details) => {
+          if (details.reason !== "follow") pinned = null
+          offset = value
+        },
+      },
+      (root) =>
+        ScrollArea.Viewport(root, { ...page, columns: width + 1 }, (viewport) => {
+          const from = viewport.api.offset()
+          drawLines(frame, viewport.rect, shown.lines, from)
+          // The current cell's header, highlighted.
+          const row = shown.cellRow.get(currentCell())
+          if (row !== undefined && row >= from && row < from + viewport.rect.rows) {
+            const y = viewport.rect.y + row - from
+            paint(frame, { x: viewport.rect.x, y, columns: viewport.rect.columns, rows: 1 }, accent.current)
+            text(frame, viewport.rect.x, y, lineText(shown.lines[row]), accent.current, viewport.rect)
+          }
+          drawMatches(frame, viewport.rect, from)
+          drawImages(frame, viewport.rect, from)
+        }),
+    )
+
+    if (focusWanted) {
+      frame.focus(focusWanted)
+      focusWanted = null
+    }
+
+    // Status bar.
+    if (!searching) {
+      paint(frame, status, bar)
+      const percent = Math.round((offset / Math.max(1, maxOffset())) * 100)
+      let left = ` cell ${currentCell() + 1}/${cells.length} · ${percent}%`
+      if (query) left += matches.length ? ` · "${query}" ${matchIndex + 1}/${matches.length}` : ` · "${query}" no matches`
+      text(frame, statusLeft.x, status.y, left, bar)
+      const hint = "/ search · n/N match · ]/[ cell · c collapse · o outputs · C/O all · t outline · q quit "
+      if (status.columns - widthOf(hint) > widthOf(left) + 2) {
+        text(frame, status.columns - widthOf(hint), status.y, hint, mergeStyles(bar, accent.muted))
+      }
+    } else {
+      const count = query ? (matches.length ? `${matchIndex + 1}/${matches.length}` : "no matches") : ""
+      text(frame, status.columns - widthOf(count) - 1, status.y, count, mergeStyles(bar, accent.muted))
+    }
+  }
+
+  function printView(frame: Frame) {
+    const width = Math.max(20, frame.rect.columns)
+    viewRows = frame.rect.rows
+    if (blockWidth !== width) {
+      blocks = layoutBlocks(frame, width)
+      blockWidth = width
+      assemble(frame)
+    }
+    drawLines(frame, frame.rect, shown.lines, 0)
+    drawImages(frame, frame.rect, 0)
+  }
+
+  // ---------- keys ----------
+
+  function keys(key: Key, frame: Frame): boolean {
+    if (matchesShortcut(key, "escape")) {
+      if (searching) {
+        searching = false
+        query = ""
+        runSearch()
+        focusWanted = "notebook"
+      } else if (frame.focused.startsWith("outline")) {
+        focusWanted = "notebook"
+      } else if (query) {
+        query = ""
+        runSearch()
+      } else return false
+      frame.redraw()
+      return true
+    }
+    if (searching) return false
+    if (matchesShortcut(key, "enter")) {
+      toggleCell(frame)
+      frame.redraw()
+      return true
+    }
+    if (key.name !== "char" || key.ctrl || key.alt) return false
+    const cell = currentCell()
+    switch (key.text) {
+      case "q":
+        onQuit()
+        return true
+      case "/":
+        searching = true
+        focusWanted = "search"
+        break
+      case "n":
+        if (query) showMatch(frame, matchIndex + 1)
+        else jumpCell(1)
+        break
+      case "N":
+        if (query) showMatch(frame, matchIndex - 1)
+        else jumpCell(-1)
+        break
+      case "]":
+        jumpCell(1)
+        break
+      case "[":
+      case "p":
+        jumpCell(-1)
+        break
+      case "c":
+        toggleCell(frame)
+        break
+      case "o":
+        keepCell(frame, cell, () => {
+          if (outputsHidden.has(cell)) outputsHidden.delete(cell)
+          else outputsHidden.add(cell)
+        })
+        break
+      case "C": {
+        // Collapse every cell, or expand them all when they're all collapsed.
+        const all = cells.every((_, i) => collapsed.has(i))
+        keepCell(frame, cell, () => {
+          folded.clear()
+          cells.forEach((_, i) => (all ? collapsed.delete(i) : collapsed.add(i)))
+        })
+        break
+      }
+      case "O": {
+        const withOutputs = blocks.flatMap((block, i) => (block.outputs.length ? [i] : []))
+        const all = withOutputs.every((i) => outputsHidden.has(i))
+        keepCell(frame, cell, () => withOutputs.forEach((i) => (all ? outputsHidden.delete(i) : outputsHidden.add(i))))
+        break
+      }
+      case "t":
+        showOutline = !showOutline
+        focusWanted = showOutline && outlineItems.length ? "outline" : "notebook"
+        break
+      case "g":
+        offset = 0
+        pinned = null
+        break
+      case "G":
+        offset = maxOffset()
+        pinned = null
+        break
+      case "j":
+        offset = clamp(offset + 1)
+        pinned = null
+        break
+      case "k":
+        offset = clamp(offset - 1)
+        pinned = null
+        break
+      default:
+        return false
+    }
+    frame.redraw()
+    return true
+  }
+
+  /** Enter or c: a heading cell folds its section; any other cell collapses to its header. */
+  function toggleCell(frame: Frame) {
+    const cell = currentCell()
+    keepCell(frame, cell, () => {
+      if (headings[cell] && sectionEnd(cell) > cell + 1) {
+        if (folded.has(cell)) folded.delete(cell)
+        else folded.add(cell)
+      } else if (collapsed.has(cell)) collapsed.delete(cell)
+      else collapsed.add(cell)
+    })
+  }
+
+  return {
+    view,
+    keys,
+    state: () => ({ offset, query, matches: matches.length, matchIndex, searching, total: shown.lines.length }),
+  }
+}
