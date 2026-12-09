@@ -169,7 +169,27 @@ interface Match {
  * `maxRows` stops laying out cells once that many rows are ready, so the top of a huge notebook
  * prints as fast as a small one.
  */
-export function createViewer(notebook: Notebook, name: string, onQuit: () => void, { maxRows = Infinity } = {}) {
+/**
+ * How plots are shown. `kitty`: the PNG itself, sent once and placed at its cells with the kitty
+ * graphics protocol, for terminals that support placement but not tui's Unicode placeholders, such
+ * as Rex. `tui`: tui's own drawing, real images in kitty and Ghostty and half blocks elsewhere.
+ */
+export type ImageMode = "kitty" | "tui"
+
+/** The image mode for this terminal: NBVIEW_IMAGES=kitty|tui wins, then what the terminal is. */
+export function imageModeOf(env: Record<string, string | undefined>): ImageMode {
+  if (env.NBVIEW_IMAGES === "kitty" || env.NBVIEW_IMAGES === "tui") return env.NBVIEW_IMAGES
+  // tui already shows real images in kitty and Ghostty, through placeholders.
+  if (env.TERM === "xterm-kitty" || env.TERM === "xterm-ghostty") return "tui"
+  return env.TERM_PROGRAM === "rex" || env.TERM_PROGRAM === "WezTerm" ? "kitty" : "tui"
+}
+
+export function createViewer(
+  notebook: Notebook,
+  name: string,
+  onQuit: () => void,
+  { maxRows = Infinity, images = "tui" as ImageMode } = {},
+) {
   const cells = notebook.cells
   const language: string =
     notebook.metadata?.kernelspec?.language ?? notebook.metadata?.language_info?.name ?? "python"
@@ -182,7 +202,9 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
     if (!pictures.has(output)) {
       const bytes = Buffer.from(joined(png).replace(/\s/g, ""), "base64")
       const size = pngSize(bytes)
-      pictures.set(output, size && { bytes, ...size })
+      // Every field in one literal: the native build then keeps one object, so `decoded` sticks.
+      const picture: Picture | null = size ? { bytes, width: size.width, height: size.height, decoded: undefined } : null
+      pictures.set(output, picture)
     }
     return pictures.get(output)!
   }
@@ -213,6 +235,25 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
   let pinned: number | null = null
   let viewRows = 1
   let crops = new Map<string, Image>()
+  // Kitty mode: the images the terminal holds, by id, and where each is placed now.
+  const sent = new Set<number>()
+  let placed = new Map<number, string>()
+  // Set by refreshImages: place every visible image again on the next frame.
+  let replace = false
+  // The screen size of the last frame, and when it last changed. The terminal's screen is cleared
+  // just after the app starts and after a resize, which in Rex deletes the images themselves, not
+  // only their placements: images wait for that clear. The app reports it (screenCleared) as it's
+  // written; SETTLE_MS is the most they wait when none comes.
+  let screen = ""
+  let screenSince = 0
+  let awaitingClear = false
+  const SETTLE_MS = 150
+  const imageIds = new Map<Picture, number>()
+  const imageIdOf = (picture: Picture) => {
+    let id = imageIds.get(picture)
+    if (id === undefined) imageIds.set(picture, (id = 0x4e420000 + imageIds.size + 1))
+    return id
+  }
 
   let searching = false // the search field is open
   let query = ""
@@ -512,7 +553,94 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
 
   // ---------- images ----------
 
+  /** Kitty commands as bytes, for frame.graphicsOut, which tui writes just before the frame's cells. */
+  const kittyOut = (frame: Frame, command: string) => frame.graphicsOut.push(Buffer.from(command, "latin1"))
+
+  /**
+   * Kitty mode: sends each image once, as its PNG, and places the visible part of each at its cells,
+   * cropped to the rows in view. A placement is moved or removed only when it changes.
+   */
+  function placeImages(frame: Frame, rect: Rect, from: number) {
+    const size = `${frame.rect.columns}x${frame.rect.rows}`
+    if (size !== screen) {
+      screen = size
+      screenSince = frame.time
+      awaitingClear = true
+      sent.clear()
+      placed = new Map()
+    }
+    if (awaitingClear && frame.time - screenSince < SETTLE_MS) {
+      // Just started or resized: the clear is still to come. Look again next frame.
+      frame.animate()
+      return
+    }
+    awaitingClear = false
+    const next = new Map<number, string>()
+    for (const block of shown.images) {
+      const top = Math.max(block.start, from)
+      const bottom = Math.min(block.start + block.rows, from + rect.rows)
+      if (top >= bottom) continue
+      const picture = block.source
+      const id = imageIdOf(picture)
+      if (!sent.has(id)) {
+        // The PNG as it is, base64 in chunks of 4096: the terminal decodes it.
+        const data = Buffer.from(picture.bytes).toString("base64")
+        for (let at = 0; at < data.length; at += 4096) {
+          const more = at + 4096 < data.length ? 1 : 0
+          const head = at === 0 ? `a=t,f=100,t=d,i=${id},q=2,` : ""
+          kittyOut(frame, `\x1b_G${head}m=${more};${data.slice(at, at + 4096)}\x1b\\`)
+        }
+        sent.add(id)
+      }
+      // The image rows in view, as a source rectangle in its pixels.
+      const a = top - block.start
+      const b = bottom - block.start
+      const y0 = Math.floor((a * picture.height) / block.rows)
+      const y1 = Math.max(y0 + 1, Math.floor((b * picture.height) / block.rows))
+      const x = rect.x + 2
+      const y = rect.y + (top - from)
+      const placement = `${x},${y},${block.columns},${b - a},${y0},${y1}`
+      next.set(id, placement)
+      if (replace || placed.get(id) !== placement) {
+        kittyOut(
+          frame,
+          `\x1b7\x1b[${y + 1};${x + 1}H\x1b_Ga=p,i=${id},p=1,x=0,y=${y0},w=${picture.width},h=${y1 - y0},c=${block.columns},r=${b - a},C=1,q=2\x1b\\\x1b8`,
+        )
+      }
+    }
+    // Images scrolled out of view, or out of a collapsed cell: remove their placement, keep the data.
+    for (const id of placed.keys()) if (!next.has(id)) kittyOut(frame, `\x1b_Ga=d,d=i,i=${id},q=2\x1b\\`)
+    placed = next
+    replace = false
+  }
+
+  /**
+   * Kitty mode: places the visible images again on the next frame, and says whether there are any.
+   * Rex drops placements made while their tab is hidden, so the app calls this every second.
+   */
+  function refreshImages() {
+    if (images !== "kitty" || !placed.size) return false
+    replace = true
+    return true
+  }
+
+  /**
+   * Kitty mode: the app saw the screen cleared. Images that waited for it go out on the next frame;
+   * says whether one should be drawn.
+   */
+  function screenCleared() {
+    if (images !== "kitty" || !awaitingClear) return false
+    awaitingClear = false
+    return true
+  }
+
+  /** Kitty mode: what frees every image nbview sent, to write as it quits. */
+  function releaseImages() {
+    return [...sent].map((id) => `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`).join("")
+  }
+
   function drawImages(frame: Frame, rect: Rect, from: number) {
+    if (images === "kitty") return placeImages(frame, rect, from)
     const next = new Map<string, Image>()
     for (const block of shown.images) {
       const top = Math.max(block.start, from)
@@ -560,6 +688,9 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
     const width = Math.min(page.columns - 1, 120)
     viewRows = page.rows
     if (blockWidth !== width) {
+      // A new layout moves every image: take down the old placements (kitty mode).
+      for (const id of placed.keys()) frame.graphicsOut.push(Buffer.from(`\x1b_Ga=d,d=i,i=${id},q=2\x1b\\`, "latin1"))
+      placed = new Map()
       const cell = blocks.length ? currentCell() : 0
       blocks = []
       layoutFrame = frame
@@ -805,6 +936,9 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
     view,
     keys,
     printable,
+    releaseImages,
+    refreshImages,
+    screenCleared,
     state: () => ({ offset, query, matches: matches.length, matchIndex, searching, total: shown.lines.length }),
   }
 }

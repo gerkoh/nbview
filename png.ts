@@ -5,7 +5,7 @@
 // `decodePng` returns every pixel, for a terminal that shows the image itself; `decodePngFitted`
 // averages the image down to a small size as it unfilters, keeping two rows of the full image,
 // for half blocks.
-import { inflateSync } from "node:zlib"
+import { deflateSync, inflateSync } from "node:zlib"
 
 export interface Decoded {
   width: number
@@ -267,4 +267,72 @@ function unfilter(raw: Uint8Array, src: number, out: Uint8Array, up: Uint8Array 
       }
       break
   }
+}
+
+// ---------- encoding, for the yazi preview's enlarged plots ----------
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    table[n] = c >>> 0
+  }
+  return table
+})()
+
+function crc32(bytes: Uint8Array, start: number, end: number) {
+  let c = 0xffffffff
+  for (let i = start; i < end; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+/** An RGBA image as a PNG: each row unfiltered, the whole compressed with zlib. */
+export function encodePng(pixels: Uint8Array, width: number, height: number): Uint8Array {
+  const stride = width * 4
+  const raw = new Uint8Array((stride + 1) * height)
+  for (let y = 0; y < height; y++) raw.set(pixels.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1)
+  const idat = deflateSync(raw, { level: 1 })
+  const out = new Uint8Array(8 + 25 + 12 + idat.length + 12)
+  out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  let at = 8
+  const u32 = (value: number) => {
+    out[at++] = (value >>> 24) & 255
+    out[at++] = (value >>> 16) & 255
+    out[at++] = (value >>> 8) & 255
+    out[at++] = value & 255
+  }
+  const chunk = (name: string, body: Uint8Array) => {
+    u32(body.length)
+    const start = at
+    for (let i = 0; i < 4; i++) out[at++] = name.charCodeAt(i)
+    out.set(body, at)
+    at += body.length
+    u32(crc32(out, start, at))
+  }
+  const header = new Uint8Array(13)
+  header.set([(width >>> 24) & 255, (width >>> 16) & 255, (width >>> 8) & 255, width & 255])
+  header.set([(height >>> 24) & 255, (height >>> 16) & 255, (height >>> 8) & 255, height & 255], 4)
+  header.set([8, 6, 0, 0, 0], 8) // 8-bit RGBA, not interlaced
+  chunk("IHDR", header)
+  chunk("IDAT", idat)
+  chunk("IEND", new Uint8Array(0))
+  return out
+}
+
+/** A PNG enlarged `scale` times, each pixel repeated; the PNG as it was when it can't be read. */
+export function enlargePng(png: Uint8Array, scale: number): Uint8Array {
+  const image = scale > 1 ? decodePng(png) : null
+  if (!image) return png
+  const width = image.width * scale
+  const height = image.height * scale
+  const out = new Uint8Array(width * height * 4)
+  const source = new Uint32Array(image.pixels.buffer, image.pixels.byteOffset, image.width * image.height)
+  const target = new Uint32Array(out.buffer)
+  for (let y = 0; y < height; y++) {
+    const from = ((y / scale) | 0) * image.width
+    const row = y * width
+    for (let x = 0; x < width; x++) target[row + x] = source[from + ((x / scale) | 0)]
+  }
+  return encodePng(out, width, height)
 }

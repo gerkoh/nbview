@@ -144,7 +144,25 @@ function imageCells(block: ImageBlock) {
   return rows
 }
 
+/** A plot in the printed text: its first row, its size in cells, and its PNG. */
+export interface PrintedImage {
+  start: number
+  rows: number
+  columns: number
+  png: Uint8Array
+}
+
 export function printNotebook(notebook: Notebook, name: string, width: number, maxRows = Infinity): string {
+  return printNotebookWithImages(notebook, name, width, maxRows).text
+}
+
+/** The print, and where each plot in it is, so a previewer can draw the real image over its rows. */
+export function printNotebookWithImages(
+  notebook: Notebook,
+  name: string,
+  width: number,
+  maxRows = Infinity,
+): { text: string; images: PrintedImage[] } {
   const viewer = createViewer(notebook, name, () => {}, { maxRows })
   // A one-row test app, only for a frame: the style table and theme the layout draws with.
   let frame: Frame | null = null
@@ -178,5 +196,8 @@ export function printNotebook(notebook: Notebook, name: string, width: number, m
     }
     y += block.rows - 1
   }
-  return out.join("\n") + "\n"
+  const printed = images
+    .filter((block) => block.start + block.rows <= rows)
+    .map((block) => ({ start: block.start, rows: block.rows, columns: block.columns, png: block.source.bytes }))
+  return { text: out.join("\n") + "\n", images: printed }
 }

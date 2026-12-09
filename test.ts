@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { createTestApp } from "tui"
 import { createViewer } from "./viewer.ts"
+import { decodePng, enlargePng } from "./png.ts"
+import { printNotebookWithImages } from "./print.ts"
 
 function open(file: string, columns = 90, rows = 30) {
   const viewer = createViewer(JSON.parse(readFileSync(file, "utf8")), "sample.ipynb", () => {})
@@ -108,3 +110,55 @@ if (existsSync(real)) check("real notebook: plot cell and 80x24", () => {
 })
 
 if (failures) process.exit(1)
+
+check("kitty mode: sends a PNG once, places it cropped, removes it when scrolled away", () => {
+  if (!existsSync(real)) return
+  const notebook = JSON.parse(readFileSync(real, "utf8"))
+  const viewer = createViewer(notebook, "a.ipynb", () => {}, { images: "kitty" })
+  const app = createTestApp({ columns: 90, rows: 30, view: viewer.view, keys: viewer.keys })
+  const out = () => app.graphics()
+  // Nothing is sent while the screen may still be cleared after starting.
+  for (let i = 0; i < 26; i++) app.press("]") // cell 27, the attention mask plot
+  assert.equal(out(), "", "no images in the first moments")
+  app.advance(200) // past the settle time: the plot is sent and placed
+  let sent = out()
+  assert.equal((sent.match(/a=t,f=100/g) ?? []).length, 1, "transmitted once")
+  assert.match(sent, /\x1b7\x1b\[\d+;\d+H\x1b_Ga=p,i=\d+,p=1,x=0,y=0,w=445,h=\d+,c=\d+,r=\d+,C=1,q=2\x1b\\\x1b8/)
+  // The cell's text still draws; the image rows are blank under the image, not half blocks.
+  assert.doesNotMatch(app.screen().join("\n"), /[▀▄█]/)
+  app.press("j") // a row down: the image moves and is cropped once partly out of view
+  for (let i = 0; i < 14; i++) app.press("j")
+  sent = out()
+  assert.doesNotMatch(sent, /a=t,f=100/, "not sent again")
+  assert.match(sent, /a=p,i=\d+,p=1,x=0,y=[1-9]\d*/, "cropped from a later row")
+  app.press("G")
+  assert.match(out(), /a=d,d=i,i=\d+/, "placement removed when out of view")
+  assert.match(viewer.releaseImages(), /a=d,d=I,i=\d+/)
+})
+
+check("enlargePng: a valid PNG twice the size, each pixel repeated", () => {
+  if (!existsSync(real)) return
+  const notebook = JSON.parse(readFileSync(real, "utf8"))
+  const output = notebook.cells.flatMap((c: any) => c.outputs ?? []).find((o: any) => o.data?.["image/png"])
+  const png = Buffer.from([output.data["image/png"]].flat().join("").replace(/\s/g, ""), "base64")
+  const small = decodePng(png)!
+  const big = decodePng(enlargePng(png, 2))!
+  assert.equal(big.width, small.width * 2)
+  assert.equal(big.height, small.height * 2)
+  for (const [x, y] of [[0, 0], [100, 50], [big.width - 1, big.height - 1]]) {
+    const at = (y * big.width + x) * 4
+    const from = ((y >> 1) * small.width + (x >> 1)) * 4
+    assert.deepEqual([...big.pixels.subarray(at, at + 4)], [...small.pixels.subarray(from, from + 4)])
+  }
+})
+
+check("print lists each plot with its rows, for the yazi preview", () => {
+  if (!existsSync(real)) return
+  const { text, images } = printNotebookWithImages(JSON.parse(readFileSync(real, "utf8")), "a", 70)
+  assert.equal(images.length, 4)
+  const lines = text.split("\n")
+  for (const image of images) {
+    assert.ok(image.start + image.rows <= lines.length)
+    assert.match(lines[image.start], /[▀▄█]/, "its rows hold the half blocks")
+  }
+})
