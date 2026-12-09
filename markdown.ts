@@ -82,23 +82,67 @@ export function inlineMath(source: string): string {
   return restore(out)
 }
 
-/** A markdown cell's parts: markdown, and display math that stands as its own paragraph. */
-export type Block = { kind: "markdown"; text: string } | { kind: "math"; lines: string[] }
+/** A markdown cell's parts: markdown, display math on its own lines, and <details> folds. */
+export type Block =
+  | { kind: "markdown"; text: string }
+  | { kind: "math"; lines: string[] }
+  | { kind: "details"; summary: string; open: boolean; blocks: Block[] }
 
-/** Splits out each $$…$$ that starts and ends its own lines; code is left alone. */
+const DETAILS = /<details\b([^>]*)>|<\/details\s*>/gi
+
+/**
+ * Splits out each $$…$$ that starts and ends its own lines, and each <details> (with the parts of
+ * its body, nested ones included); code is left alone.
+ */
 export function splitBlocks(source: string): Block[] {
   const { masked, restore } = protect(source)
   const blocks: Block[] = []
   let last = 0
+  const pushText = (text: string) => {
+    let at = 0
+    for (const match of text.matchAll(/^ {0,3}\$\$([\s\S]+?)\$\$[ \t]*$/gm)) {
+      if (/\u0000/.test(match[1])) continue
+      pushMarkdown(text.slice(at, match.index))
+      blocks.push({ kind: "math", lines: latexToLines(restore(match[1])) })
+      at = match.index! + match[0].length
+    }
+    pushMarkdown(text.slice(at))
+  }
   const pushMarkdown = (text: string) => {
     if (text.trim()) blocks.push({ kind: "markdown", text: restore(text) })
   }
-  for (const match of masked.matchAll(/^ {0,3}\$\$([\s\S]+?)\$\$[ \t]*$/gm)) {
-    if (/\u0000/.test(match[1])) continue
-    pushMarkdown(masked.slice(last, match.index))
-    blocks.push({ kind: "math", lines: latexToLines(restore(match[1])) })
-    last = match.index! + match[0].length
+  // Each top-level <details> to its matching </details>; an unclosed one runs to the end.
+  let depth = 0
+  let start = 0
+  let attributes = ""
+  for (const match of masked.matchAll(DETAILS)) {
+    if (match[0][1] !== "/") {
+      if (depth++ === 0) {
+        pushText(masked.slice(last, match.index))
+        start = match.index! + match[0].length
+        attributes = match[1]
+      }
+    } else if (depth > 0 && --depth === 0) {
+      blocks.push(details(restore(masked.slice(start, match.index)), attributes))
+      last = match.index! + match[0].length
+    }
   }
-  pushMarkdown(masked.slice(last))
+  if (depth > 0) {
+    blocks.push(details(restore(masked.slice(start)), attributes))
+    return blocks
+  }
+  pushText(masked.slice(last))
   return blocks
+}
+
+/** A <details> block from its inside: its <summary> (or "Details", as browsers show) and its body. */
+function details(inside: string, attributes: string): Block {
+  const summary = /^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i.exec(inside)
+  const body = summary ? inside.slice(summary[0].length) : inside
+  return {
+    kind: "details",
+    summary: summary ? summary[1].trim().replace(/\s+/g, " ") : "Details",
+    open: /\bopen\b/i.test(attributes),
+    blocks: splitBlocks(body),
+  }
 }

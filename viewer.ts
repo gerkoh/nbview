@@ -25,7 +25,7 @@ import {
   wrap,
 } from "tui"
 import { parseTable } from "./html.ts"
-import { inlineHtml, inlineMath, splitBlocks } from "./markdown.ts"
+import { type Block, inlineHtml, inlineMath, splitBlocks } from "./markdown.ts"
 import { type Decoded, decodePng, pngSize } from "./png.ts"
 
 // ---------- notebook model ----------
@@ -151,11 +151,18 @@ export interface ImageBlock {
   source: Picture
   key: string
 }
+/** A <details> in a markdown cell: its summary's row in the source, and the rows of its body. */
+interface Fold {
+  row: number
+  end: number // after the body's last row
+  open: boolean // as the notebook has it (<details open>)
+}
 interface CellBlock {
   source: Line[]
   outputs: Line[]
   images: ImageBlock[] // inside outputs
   outputCount: number
+  folds: Fold[] // in source order, so an outer fold comes before those inside it
 }
 type Part = "source" | "outputs"
 interface Match {
@@ -229,6 +236,7 @@ export function createViewer(
   const collapsed = new Set<number>() // cells drawn as their header only
   const outputsHidden = new Set<number>()
   const folded = new Set<number>() // heading cells whose section is hidden
+  const flipped = new Set<string>() // `${cell}:${fold}`: <details> opened or closed from how the notebook has it
   let blocks: CellBlock[] = []
   let blockWidth = -1
   let offset = 0
@@ -280,6 +288,7 @@ export function createViewer(
       const source: Line[] = []
       const outputs: Line[] = []
       const images: ImageBlock[] = []
+      const folds: Fold[] = []
       const plainBlock = (into: Line[], value: string, style: StyleInput, railStyle: StyleInput) => {
         for (const row of value.replace(/\n$/, "").split("\n")) {
           for (const piece of row === "" ? [""] : wrap(row, body)) {
@@ -289,17 +298,30 @@ export function createViewer(
       }
 
       if (cell.cell_type === "markdown") {
-        // Display math goes on its own line, centred, between the markdown around it.
-        for (const block of splitBlocks(joined(cell.source))) {
-          if (source.length) source.push([])
-          if (block.kind === "markdown") source.push(...markdown.lines(inlineMath(inlineHtml(block.text)), width))
-          else {
-            for (const piece of block.lines.flatMap((line) => wrap(line, width))) {
-              const pad = " ".repeat(Math.max(0, Math.floor((width - widthOf(piece)) / 2)))
-              source.push([{ text: pad + piece, style: s(plain) }])
+        const markdownLines = (text: string, columns: number) => markdown!.lines(inlineMath(inlineHtml(text)), columns)
+        // Display math goes on its own line, centred; a <details> body is indented under its summary.
+        const layoutBlocks = (parts: Block[], indent: string) => {
+          const columns = Math.max(10, width - indent.length)
+          const push = (line: Line) => source.push(indent && line.length ? [{ text: indent, style: s(plain) }, ...line] : line)
+          for (const block of parts) {
+            if (source.length) source.push([])
+            if (block.kind === "markdown") markdownLines(block.text, columns).forEach(push)
+            else if (block.kind === "math") {
+              for (const piece of block.lines.flatMap((line) => wrap(line, columns))) {
+                const pad = " ".repeat(Math.max(0, Math.floor((columns - widthOf(piece)) / 2)))
+                push([{ text: pad + piece, style: s(plain) }])
+              }
+            } else {
+              const fold: Fold = { row: source.length, end: 0, open: block.open }
+              folds.push(fold)
+              const title = markdownLines(block.summary, columns - 2)[0] ?? []
+              push([{ text: "▸ ", style: s(accent.markdown) }, ...title.map((span) => ({ text: span.text, style: s({ bold: true }) }))])
+              layoutBlocks(block.blocks, indent + "  ")
+              fold.end = source.length
             }
           }
         }
+        layoutBlocks(splitBlocks(joined(cell.source)), "")
       } else if (cell.cell_type === "raw") {
         plainBlock(source, joined(cell.source), accent.muted, accent.muted)
       } else {
@@ -360,7 +382,7 @@ export function createViewer(
           }
         }
       }
-      return { source, outputs, images, outputCount: cell.outputs?.length ?? 0 }
+      return { source, outputs, images, outputCount: cell.outputs?.length ?? 0, folds }
     }
   }
 
@@ -403,8 +425,40 @@ export function createViewer(
     partRow: Map<string, number> // `${cell}:${part}` → first row of that part
     headerRows: Map<number, number> // header row → cell
     images: ImageBlock[] // with absolute starts
+    // Cells with <details>: each source row's row within the shown source, or -1 inside a closed one.
+    sourceRows: Map<number, number[]>
+    folds: { cell: number; fold: number; row: number }[] // each shown summary and its row
   }
-  let shown: Shown = { lines: [], cellRow: new Map(), partRow: new Map(), headerRows: new Map(), images: [] }
+  let shown: Shown = {
+    lines: [],
+    cellRow: new Map(),
+    partRow: new Map(),
+    headerRows: new Map(),
+    images: [],
+    sourceRows: new Map(),
+    folds: [],
+  }
+
+  const isOpen = (cell: number, fold: number) => blockAt(cell).folds[fold].open !== flipped.has(`${cell}:${fold}`)
+  function setOpen(cell: number, fold: number, open: boolean) {
+    const key = `${cell}:${fold}`
+    if (open === blockAt(cell).folds[fold].open) flipped.delete(key)
+    else flipped.add(key)
+  }
+  /** Opens every <details> around a source row, so it shows. */
+  function openAround(cell: number, row: number) {
+    blockAt(cell).folds.forEach((fold, i) => {
+      if (fold.row < row && row < fold.end) setOpen(cell, i, true)
+    })
+  }
+  /** A part's row as a row of the shown lines, or -1 when it isn't shown. */
+  function shownRow(cell: number, part: Part, row: number) {
+    const start = shown.partRow.get(`${cell}:${part}`)
+    if (start === undefined) return -1
+    const map = part === "source" ? shown.sourceRows.get(cell) : undefined
+    const at = map ? map[row] : row
+    return at === -1 ? -1 : start + at
+  }
 
   const hidden = (index: number) => {
     for (const h of folded) if (h < index && index < sectionEnd(h)) return true
@@ -423,6 +477,8 @@ export function createViewer(
     const partRow = new Map<string, number>()
     const headerRows = new Map<number, number>()
     const images: ImageBlock[] = []
+    const sourceRows = new Map<number, number[]>()
+    const foldRows: Shown["folds"] = []
     cells.forEach((cell, index) => {
       if (hidden(index) || lines.length >= limit) return
       const block = blockAt(index)
@@ -444,7 +500,25 @@ export function createViewer(
       lines.push(header)
       if (!isCollapsed) {
         partRow.set(`${index}:source`, lines.length)
-        lines.push(...block.source)
+        if (block.folds.length) {
+          // Leave out the bodies of closed <details>; an open one's summary shows ▾.
+          const start = lines.length
+          const map: number[] = []
+          const open = block.folds.map((_, i) => isOpen(index, i))
+          block.source.forEach((line, row) => {
+            if (block.folds.some((fold, i) => !open[i] && fold.row < row && row < fold.end)) {
+              map.push(-1)
+              return
+            }
+            map.push(lines.length - start)
+            const fold = block.folds.findIndex((f) => f.row === row)
+            if (fold === -1) return void lines.push(line)
+            foldRows.push({ cell: index, fold, row: lines.length })
+            const at = line.findIndex((span) => span.text === "▸ ")
+            lines.push(open[fold] ? line.map((span, i) => (i === at ? { ...span, text: "▾ " } : span)) : line)
+          })
+          sourceRows.set(index, map)
+        } else lines.push(...block.source)
         if (block.outputs.length && outputsHidden.has(index)) {
           lines.push([
             { text: "│ ", style: s(accent.out) },
@@ -458,7 +532,7 @@ export function createViewer(
       }
       lines.push([])
     })
-    shown = { lines, cellRow, partRow, headerRows, images }
+    shown = { lines, cellRow, partRow, headerRows, images, sourceRows, folds: foldRows }
   }
 
   // ---------- navigation ----------
@@ -536,8 +610,9 @@ export function createViewer(
     if (!matches.length) return
     matchIndex = (index + matches.length) % matches.length
     const match = matches[matchIndex]
+    if (match.part === "source") openAround(match.cell, match.row)
     reveal(frame, match.cell, match.part)
-    const row = (shown.partRow.get(`${match.cell}:${match.part}`) ?? 0) + match.row
+    const row = Math.max(0, shownRow(match.cell, match.part, match.row))
     // Leave the match a third of the way down unless it's already in view.
     if (row < offset || row >= offset + viewRows) offset = clamp(row - Math.floor(viewRows / 3))
     pinned = match.cell
@@ -552,9 +627,8 @@ export function createViewer(
 
   function drawMatches(frame: Frame, rect: Rect, from: number) {
     matches.forEach((match, i) => {
-      const start = shown.partRow.get(`${match.cell}:${match.part}`)
-      if (start === undefined) return
-      const row = start + match.row
+      const row = shownRow(match.cell, match.part, match.row)
+      if (row === -1) return
       if (row < from || row >= from + rect.rows) return
       const value = lineText(shown.lines[row])
       const x = rect.x + widthOf(value.slice(0, match.column))
@@ -809,7 +883,7 @@ export function createViewer(
       let left = ` cell ${currentCell() + 1}/${cells.length} · ${percent}%`
       if (query) left += matches.length ? ` · "${query}" ${matchIndex + 1}/${matches.length}` : ` · "${query}" no matches`
       text(frame, statusLeft.x, status.y, left, bar)
-      const hint = "/ search · n/N match · ]/[ cell · c collapse · o outputs · C/O all · t outline · q quit "
+      const hint = "/ search · n/N match · ]/[ cell · c collapse · o outputs · e details · C/O/E all · t outline · q quit "
       if (status.columns - widthOf(hint) > widthOf(left) + 2) {
         text(frame, status.columns - widthOf(hint), status.y, hint, mergeStyles(bar, accent.muted))
       }
@@ -902,6 +976,22 @@ export function createViewer(
         const withOutputs = cells.flatMap((_, i) => (blockAt(i).outputs.length ? [i] : []))
         const all = withOutputs.every((i) => outputsHidden.has(i))
         keepCell(frame, cell, () => withOutputs.forEach((i) => (all ? outputsHidden.delete(i) : outputsHidden.add(i))))
+        break
+      }
+      case "e": {
+        // The first closed <details> in view opens; when all in view are open, they close.
+        const inView = shown.folds.filter((f) => f.row >= offset && f.row < offset + viewRows)
+        const closed = inView.find((f) => !isOpen(f.cell, f.fold))
+        if (closed) setOpen(closed.cell, closed.fold, true)
+        else inView.forEach((f) => setOpen(f.cell, f.fold, false))
+        assemble(frame)
+        break
+      }
+      case "E": {
+        // Opens every <details> in the notebook, or closes them all when they're all open.
+        const all = cells.flatMap((_, cell) => blockAt(cell).folds.map((_, fold) => ({ cell, fold })))
+        const open = all.some((f) => !isOpen(f.cell, f.fold))
+        keepCell(frame, cell, () => all.forEach((f) => setOpen(f.cell, f.fold, open)))
         break
       }
       case "t":

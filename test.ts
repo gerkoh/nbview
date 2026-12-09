@@ -95,6 +95,38 @@ check("common HTML in markdown shows as its text", () => {
   assert.match(shown, /A <b>tag in code<\/b> stays\./)
 })
 
+check("details start closed; e opens the next one in view, E toggles all, search opens one", () => {
+  const { app, screen, viewer } = open("fixtures/markdown.ipynb", 100, 70)
+  const shown = () => screen().replace(/\s*┃$/gm, "")
+  assert.match(shown(), /1\. Why scale by √dₖ\?/)
+  assert.match(shown(), /\n  ▸ Answer\n\n  2\. Why multiple heads\?\n\n  ▸ Answer\n/)
+  assert.doesNotMatch(shown(), /saturates|subspace/)
+  assert.match(shown(), /▾ Already open\n\n    Shown from the start\./)
+  app.press("e")
+  assert.match(shown(), /▾ Answer\n\n    Dot products grow with dₖ, which saturates the softmax\.\n/)
+  assert.doesNotMatch(shown(), /subspace/)
+  app.press("e")
+  assert.match(shown(), /subspace/)
+  app.press("e") // every one in view is open: e closes them
+  assert.doesNotMatch(shown(), /saturates|subspace|Shown from the start/)
+  app.press("E")
+  assert.match(shown(), /saturates[\s\S]*subspace[\s\S]*Shown from the start/)
+  app.press("E")
+  assert.doesNotMatch(shown(), /saturates|subspace|Shown from the start/)
+  app.press("/")
+  app.type("subspace")
+  app.press("enter")
+  assert.match(shown(), /attends to a different subspace/)
+  assert.equal(viewer.state().matches, 1)
+})
+
+check("print shows details closed, for the yazi preview", () => {
+  const { text } = printNotebookWithImages(JSON.parse(readFileSync("fixtures/markdown.ipynb", "utf8")), "m", 100)
+  const plain = text.replace(/\x1b\[[0-9;]*m/g, "")
+  assert.match(plain, /▸ Answer/)
+  assert.doesNotMatch(plain, /<details>|<summary>|saturates/)
+})
+
 check("dollar signs that aren't math stay as written", () => {
   const { screen } = open("fixtures/markdown.ipynb", 100, 30)
   assert.match(screen(), /Prices like \$5 and \$10 stay as written, so does \$x\$ in code, and \$y\$ escaped\./)

@@ -2,7 +2,7 @@
 
 Read Jupyter notebooks (`.ipynb`) in the terminal, and preview them in [yazi](https://yazi-rs.github.io).
 
-- Markdown with its math as Unicode text (`$d_k$` → dₖ, `$\sqrt{d_k}$` → √dₖ; `$$…$$` centred on its own lines), and common HTML in it (`<img>` as a link, `<br>`, `<b>`, `&lt;`), Python with syntax highlighting, and outputs: streams, results, errors with tracebacks.
+- Markdown with its math as Unicode text (`$d_k$` → dₖ, `$\sqrt{d_k}$` → √dₖ; `$$…$$` centred on its own lines), common HTML in it (`<img>` as a link, `<br>`, `<b>`, `&lt;`), and `<details>` that start closed, as in VS Code, Python with syntax highlighting, and outputs: streams, results, errors with tracebacks.
 - Plots (`image/png`) are shown as the images themselves in terminals with the kitty graphics
   protocol (kitty, Ghostty, Rex, WezTerm), and as colored half-blocks everywhere else.
 - pandas DataFrames are drawn as aligned tables.
@@ -28,6 +28,8 @@ node app.ts notebook.ipynb
 | `n` `N` | Next / previous match (next / previous cell when there is no search) |
 | Enter, `c` | On a heading, fold its section; on any other cell, collapse it |
 | `o` `O` | Hide outputs of this cell / of every cell |
+| `e` | Open the next closed `<details>` in view (an interview answer); when all in view are open, close them |
+| `E` | Open or close every `<details>` |
 | `C` | Collapse or expand every cell |
 | `t` | Outline of the headings; Enter jumps, Esc returns |
 | `q` | Quit |
