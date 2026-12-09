@@ -25,6 +25,7 @@ import {
   wrap,
 } from "tui"
 import { parseTable } from "./html.ts"
+import { inlineMath } from "./markdown.ts"
 import { type Decoded, decodePng, pngSize } from "./png.ts"
 
 // ---------- notebook model ----------
@@ -288,7 +289,7 @@ export function createViewer(
       }
 
       if (cell.cell_type === "markdown") {
-        source.push(...markdown.lines(joined(cell.source), width))
+        source.push(...markdown.lines(inlineMath(joined(cell.source)), width))
       } else if (cell.cell_type === "raw") {
         plainBlock(source, joined(cell.source), accent.muted, accent.muted)
       } else {

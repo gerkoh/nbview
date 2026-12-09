@@ -57,6 +57,21 @@ check("o hides one cell's outputs, O hides all", () => {
   assert.equal((screen().match(/output hidden/g) ?? []).length >= 3, true)
 })
 
+check("inline math shows as Unicode, in tables and paragraphs", () => {
+  const { screen } = open("fixtures/markdown.ipynb", 100, 30)
+  assert.match(screen(), /\n  B\s+│ batch size/)
+  assert.match(screen(), /\n  d_model\s+│ width of every token vector/)
+  assert.match(screen(), /\n  dₖ = dᵥ = d_model\/h\s+│ width of one head/)
+  assert.match(screen(), /\n  \|p − q\|\s+│ distance/)
+  assert.match(screen(), /Attention is softmax\(QKᵀ\/√dₖ\)V, with ϵ = 10⁻⁹\./)
+  assert.doesNotMatch(screen(), /\$d_/)
+})
+
+check("dollar signs that aren't math stay as written", () => {
+  const { screen } = open("fixtures/markdown.ipynb", 100, 30)
+  assert.match(screen(), /Prices like \$5 and \$10 stay as written, so does \$x\$ in code, and \$y\$ escaped\./)
+})
+
 check("search counts matches, unfolds to show them, n/N cycle", () => {
   const { app, screen, viewer } = open("fixtures/sample.ipynb")
   app.press("enter") // fold Intro, hiding the attention cells
