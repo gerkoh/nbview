@@ -1,6 +1,6 @@
 // Prepares a markdown cell for tui's markdown, which doesn't know Jupyter's extras: math in $…$
-// becomes Unicode text, escaped so the markdown shows it as it is.
-import { latexToText } from "./math.ts"
+// becomes Unicode text, escaped so the markdown shows it as it is, and $$…$$ paragraphs split out.
+import { latexToLines, latexToText } from "./math.ts"
 
 /** Backslash-escapes ASCII punctuation, so markdown shows text as written (tui unescapes it). */
 const escapeMarkdown = (value: string) => value.replace(/[!-/:-@[-`{-~]/g, "\\$&")
@@ -33,4 +33,25 @@ export function inlineMath(source: string): string {
     return escapeMarkdown(latexToText(latex))
   })
   return restore(out)
+}
+
+/** A markdown cell's parts: markdown, and display math that stands as its own paragraph. */
+export type Block = { kind: "markdown"; text: string } | { kind: "math"; lines: string[] }
+
+/** Splits out each $$…$$ that starts and ends its own lines; code is left alone. */
+export function splitBlocks(source: string): Block[] {
+  const { masked, restore } = protect(source)
+  const blocks: Block[] = []
+  let last = 0
+  const pushMarkdown = (text: string) => {
+    if (text.trim()) blocks.push({ kind: "markdown", text: restore(text) })
+  }
+  for (const match of masked.matchAll(/^ {0,3}\$\$([\s\S]+?)\$\$[ \t]*$/gm)) {
+    if (/\u0000/.test(match[1])) continue
+    pushMarkdown(masked.slice(last, match.index))
+    blocks.push({ kind: "math", lines: latexToLines(restore(match[1])) })
+    last = match.index! + match[0].length
+  }
+  pushMarkdown(masked.slice(last))
+  return blocks
 }

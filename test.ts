@@ -67,6 +67,22 @@ check("inline math shows as Unicode, in tables and paragraphs", () => {
   assert.doesNotMatch(screen(), /\$d_/)
 })
 
+check("display math sits on its own centred line", () => {
+  const { app, screen } = open("fixtures/markdown.ipynb", 100, 40)
+  app.press("]")
+  const rows = screen().split("\n")
+  const row = rows.find((line) => line.includes("Attention(Q, K, V) = softmax(QKᵀ/√dₖ)V"))!
+  assert.ok(row, screen())
+  const text = "Attention(Q, K, V) = softmax(QKᵀ/√dₖ)V"
+  const left = row.indexOf(text) - 2 // the page starts 2 columns in
+  assert.equal(row.trim(), text)
+  assert.ok(Math.abs(left - Math.floor((95 - text.length) / 2)) <= 1, `starts at ${left}`)
+  assert.match(screen(), /The paper's equation:\n\n\s+Attention.*\n\n\s+a = b\n\s+c = d\n\n  and inline math after it, dₖ = 64\./)
+  assert.match(screen(), /\$\$ not math in code \$\$/)
+  // Rows of an align environment, each on its own line.
+  assert.match(screen(), /\n\s+a = b\n\s+c = d\n/)
+})
+
 check("dollar signs that aren't math stay as written", () => {
   const { screen } = open("fixtures/markdown.ipynb", 100, 30)
   assert.match(screen(), /Prices like \$5 and \$10 stay as written, so does \$x\$ in code, and \$y\$ escaped\./)

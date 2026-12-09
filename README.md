@@ -2,7 +2,7 @@
 
 Read Jupyter notebooks (`.ipynb`) in the terminal, and preview them in [yazi](https://yazi-rs.github.io).
 
-- Markdown with its math (`$d_k$` → dₖ, `$\sqrt{d_k}$` → √dₖ) as Unicode text, Python with syntax highlighting, and outputs: streams, results, errors with tracebacks.
+- Markdown with its math as Unicode text (`$d_k$` → dₖ, `$\sqrt{d_k}$` → √dₖ; `$$…$$` centred on its own lines), Python with syntax highlighting, and outputs: streams, results, errors with tracebacks.
 - Plots (`image/png`) are shown as the images themselves in terminals with the kitty graphics
   protocol (kitty, Ghostty, Rex, WezTerm), and as colored half-blocks everywhere else.
 - pandas DataFrames are drawn as aligned tables.

@@ -425,3 +425,31 @@ function tokenize(source: string): string[] {
   }
   return tokens
 }
+
+const ROW_ENVIRONMENTS = /^\\begin\{(align\*?|aligned|alignat\*?|gather\*?|gathered|split|eqnarray\*?|multline\*?|equation\*?)\}(?:\{[^}]*\})?([\s\S]*)\\end\{\1\}$/
+
+/**
+ * Display math as its rows: one line each, split at the \\ that end rows at the top level or in
+ * an align-like environment around the whole formula. Alignment marks (&) are dropped.
+ */
+export function latexToLines(source: string): string[] {
+  let body = source.trim()
+  const wrapped = ROW_ENVIRONMENTS.exec(body)
+  if (wrapped) body = wrapped[2]
+  const rows: string[] = []
+  let depth = 0
+  let row = ""
+  for (const match of body.matchAll(/\\begin\b|\\end\b|\\\\|\\.|[{}]|[^\\{}]+/g)) {
+    const token = match[0]
+    if (token === "{" || token === "\\begin") depth++
+    else if (token === "}" || token === "\\end") depth--
+    if (token === "\\\\" && depth === 0) {
+      rows.push(row)
+      row = ""
+    } else row += token
+  }
+  rows.push(row)
+  return rows
+    .map((text) => latexToText(depth === 0 ? text.replace(/(^|[^\\])&/g, "$1") : text))
+    .filter((text) => text)
+}
