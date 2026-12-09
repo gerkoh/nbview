@@ -25,7 +25,7 @@ import {
   wrap,
 } from "tui"
 import { parseTable } from "./html.ts"
-import { type Decoded, decodePng } from "./png.ts"
+import { type Decoded, decodePng, pngSize } from "./png.ts"
 
 // ---------- notebook model ----------
 
@@ -33,7 +33,8 @@ export interface Output {
   output_type: string
   text?: string | string[]
   name?: string
-  data?: Record<string, string | string[]>
+  // Text formats are a string or a list of lines; others (widgets, JSON) are objects.
+  data?: Record<string, unknown>
   ename?: string
   evalue?: string
   traceback?: string[]
@@ -50,8 +51,12 @@ export interface Notebook {
   metadata?: any
 }
 
-const joined = (value: string | string[] | undefined) => (Array.isArray(value) ? value.join("") : (value ?? ""))
-const stripAnsi = (value: string) => value.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
+/** A notebook text field, which may be a string or a list of lines; anything else is "". */
+const joined = (value: unknown): string =>
+  typeof value === "string" ? value : Array.isArray(value) ? value.filter((line) => typeof line === "string").join("") : ""
+/** Removes terminal sequences from output text: CSI (colors, cursor), OSC (titles, links), others. */
+const stripAnsi = (value: string) =>
+  value.replace(/\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, "")
 const lineText = (line: Line) => line.map((span) => span.text).join("")
 
 // ---------- palette ----------
@@ -131,11 +136,18 @@ function highlight(source: string): [string, string][][] {
 
 // ---------- per-cell blocks, laid out once per width ----------
 
-interface ImageBlock {
+/** A PNG output: its bytes and size, decoded only when it's drawn. */
+export interface Picture {
+  bytes: Uint8Array
+  width: number
+  height: number
+  decoded?: Decoded | null
+}
+export interface ImageBlock {
   start: number // row within its part
   rows: number
   columns: number
-  source: Decoded
+  source: Picture
   key: string
 }
 interface CellBlock {
@@ -153,18 +165,26 @@ interface Match {
   length: number
 }
 
-/** `chrome: false` draws only the notebook, every row of it, for printing (the yazi preview). */
-export function createViewer(notebook: Notebook, name: string, onQuit: () => void, { chrome = true } = {}) {
+/**
+ * `maxRows` stops laying out cells once that many rows are ready, so the top of a huge notebook
+ * prints as fast as a small one.
+ */
+export function createViewer(notebook: Notebook, name: string, onQuit: () => void, { maxRows = Infinity } = {}) {
   const cells = notebook.cells
   const language: string =
     notebook.metadata?.kernelspec?.language ?? notebook.metadata?.language_info?.name ?? "python"
 
-  const decoded = new Map<Output, Decoded | null>()
-  for (const cell of cells) {
-    for (const output of cell.outputs ?? []) {
-      const png = output.data?.["image/png"]
-      if (png) decoded.set(output, decodePng(Buffer.from(joined(png).replace(/\s/g, ""), "base64")))
+  // Layout reads only a PNG's size, from its header; its pixels are decoded when it's drawn.
+  const pictures = new Map<Output, Picture | null>()
+  const pictureOf = (output: Output) => {
+    const png = output.data?.["image/png"]
+    if (!png) return null
+    if (!pictures.has(output)) {
+      const bytes = Buffer.from(joined(png).replace(/\s/g, ""), "base64")
+      const size = pngSize(bytes)
+      pictures.set(output, size && { bytes, ...size })
     }
+    return pictures.get(output)!
   }
 
   // Markdown headings: the level and title of the first heading in each markdown cell.
@@ -203,13 +223,18 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
 
   // ---------- layout ----------
 
-  function layoutBlocks(frame: Frame, width: number): CellBlock[] {
+  // Cells are laid out on first use, at the current width, and kept until the width changes.
+  let layoutFrame: Frame | null = null
+  let markdown: ReturnType<typeof createMarkdown> | null = null
+  const blockAt = (index: number) => (blocks[index] ??= layoutCell(layoutFrame!, blockWidth, index))
+
+  function layoutCell(frame: Frame, width: number, index: number): CellBlock {
     const s = (input: StyleInput) => frame.styles.style(input)
-    const markdown = createMarkdown(frame.styles, frame.theme)
+    markdown ??= createMarkdown(frame.styles, frame.theme)
     const body = Math.max(10, width - 2) // after the "│ " rail
     const rail = (style: StyleInput) => ({ text: "│ ", style: s(style) })
-
-    return cells.map((cell, index): CellBlock => {
+    const cell = cells[index]
+    {
       const source: Line[] = []
       const outputs: Line[] = []
       const images: ImageBlock[] = []
@@ -261,7 +286,7 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
           if (output.output_type === "execute_result") {
             outputs.push([{ text: `  Out[${output.execution_count ?? " "}]:`, style: s(accent.out) }])
           }
-          const image = decoded.get(output)
+          const image = pictureOf(output)
           const table = output.data?.["text/html"] ? parseTable(joined(output.data["text/html"])) : null
           if (image) {
             // A terminal cell is about twice as tall as it is wide.
@@ -284,7 +309,7 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
         }
       }
       return { source, outputs, images, outputCount: cell.outputs?.length ?? 0 }
-    })
+    }
   }
 
   /** A table as rows of [text, style] spans, its columns fitted into `width`. */
@@ -339,7 +364,7 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
     return cells[index].cell_type === "markdown" ? first.replace(/^#+\s*/, "").trim() : first.trim()
   }
 
-  function assemble(frame: Frame) {
+  function assemble(frame: Frame, limit = maxRows) {
     const s = (input: StyleInput) => frame.styles.style(input)
     const lines: Line[] = []
     const cellRow = new Map<number, number>()
@@ -347,8 +372,8 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
     const headerRows = new Map<number, number>()
     const images: ImageBlock[] = []
     cells.forEach((cell, index) => {
-      if (hidden(index)) return
-      const block = blocks[index]
+      if (hidden(index) || lines.length >= limit) return
+      const block = blockAt(index)
       const isCollapsed = collapsed.has(index) || folded.has(index)
       const label =
         cell.cell_type === "code" ? `In [${cell.execution_count ?? " "}]` : cell.cell_type === "markdown" ? "markdown" : "raw"
@@ -442,7 +467,8 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
     matchIndex = -1
     const needle = query.toLowerCase()
     if (!needle) return
-    blocks.forEach((block, cell) => {
+    cells.forEach((_, cell) => {
+      const block = blockAt(cell)
       for (const part of ["source", "outputs"] as const) {
         block[part].forEach((line, row) => {
           const hay = lineText(line).toLowerCase()
@@ -497,8 +523,10 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
       const key = `${block.key}:${a}:${b}`
       let image = crops.get(key)
       if (!image) {
+        const full = block.source.decoded === undefined ? (block.source.decoded = decodePng(block.source.bytes)) : block.source.decoded
+        if (!full) continue
         // Only the rows in view: a cropped copy, so a partly scrolled plot keeps its scale.
-        const { width, height, pixels } = block.source
+        const { width, height, pixels } = full
         const y0 = Math.floor((a * height) / block.rows)
         const y1 = Math.max(y0 + 1, Math.floor((b * height) / block.rows))
         image = createImage(pixels.slice(y0 * width * 4, y1 * width * 4), width, y1 - y0)
@@ -518,10 +546,6 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
 
   function view(frame: Frame) {
     paint(frame, frame.rect, plain)
-    if (!chrome) {
-      printView(frame)
-      return
-    }
     const [header, main, status] = split(frame.rect, "rows", [1, -1, 1])
     let [outlineRect, body] = [null as Rect | null, main]
     if (showOutline && outlineItems.length) {
@@ -537,7 +561,8 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
     viewRows = page.rows
     if (blockWidth !== width) {
       const cell = blocks.length ? currentCell() : 0
-      blocks = layoutBlocks(frame, width)
+      blocks = []
+      layoutFrame = frame
       blockWidth = width
       assemble(frame)
       runSearch()
@@ -652,16 +677,16 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
     }
   }
 
-  function printView(frame: Frame) {
-    const width = Math.max(20, frame.rect.columns)
-    viewRows = frame.rect.rows
-    if (blockWidth !== width) {
-      blocks = layoutBlocks(frame, width)
-      blockWidth = width
-      assemble(frame)
-    }
-    drawLines(frame, frame.rect, shown.lines, 0)
-    drawImages(frame, frame.rect, 0)
+  /**
+   * The notebook laid out `width` columns wide, for printing: its rows of styled spans (style ids
+   * from `frame.styles`), and its images with the rows they take.
+   */
+  function printable(frame: Frame, width: number) {
+    blocks = []
+    layoutFrame = frame
+    blockWidth = Math.max(20, width)
+    assemble(frame)
+    return { lines: shown.lines, images: shown.images }
   }
 
   // ---------- keys ----------
@@ -732,7 +757,7 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
         break
       }
       case "O": {
-        const withOutputs = blocks.flatMap((block, i) => (block.outputs.length ? [i] : []))
+        const withOutputs = cells.flatMap((_, i) => (blockAt(i).outputs.length ? [i] : []))
         const all = withOutputs.every((i) => outputsHidden.has(i))
         keepCell(frame, cell, () => withOutputs.forEach((i) => (all ? outputsHidden.delete(i) : outputsHidden.add(i))))
         break
@@ -779,6 +804,7 @@ export function createViewer(notebook: Notebook, name: string, onQuit: () => voi
   return {
     view,
     keys,
+    printable,
     state: () => ({ offset, query, matches: matches.length, matchIndex, searching, total: shown.lines.length }),
   }
 }
