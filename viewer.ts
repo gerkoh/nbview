@@ -25,7 +25,7 @@ import {
   wrap,
 } from "tui"
 import { parseTable } from "./html.ts"
-import { inlineMath, splitBlocks } from "./markdown.ts"
+import { inlineHtml, inlineMath, splitBlocks } from "./markdown.ts"
 import { type Decoded, decodePng, pngSize } from "./png.ts"
 
 // ---------- notebook model ----------
@@ -292,7 +292,7 @@ export function createViewer(
         // Display math goes on its own line, centred, between the markdown around it.
         for (const block of splitBlocks(joined(cell.source))) {
           if (source.length) source.push([])
-          if (block.kind === "markdown") source.push(...markdown.lines(inlineMath(block.text), width))
+          if (block.kind === "markdown") source.push(...markdown.lines(inlineMath(inlineHtml(block.text)), width))
           else {
             for (const piece of block.lines.flatMap((line) => wrap(line, width))) {
               const pad = " ".repeat(Math.max(0, Math.floor((width - widthOf(piece)) / 2)))

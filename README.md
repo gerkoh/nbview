@@ -2,7 +2,7 @@
 
 Read Jupyter notebooks (`.ipynb`) in the terminal, and preview them in [yazi](https://yazi-rs.github.io).
 
-- Markdown with its math as Unicode text (`$d_k$` → dₖ, `$\sqrt{d_k}$` → √dₖ; `$$…$$` centred on its own lines), Python with syntax highlighting, and outputs: streams, results, errors with tracebacks.
+- Markdown with its math as Unicode text (`$d_k$` → dₖ, `$\sqrt{d_k}$` → √dₖ; `$$…$$` centred on its own lines), and common HTML in it (`<img>` as a link, `<br>`, `<b>`, `&lt;`), Python with syntax highlighting, and outputs: streams, results, errors with tracebacks.
 - Plots (`image/png`) are shown as the images themselves in terminals with the kitty graphics
   protocol (kitty, Ghostty, Rex, WezTerm), and as colored half-blocks everywhere else.
 - pandas DataFrames are drawn as aligned tables.
@@ -137,7 +137,7 @@ npm test
 | `app.ts` | Command line: the viewer, print mode, the cache for yazi, and `--enlarge` |
 | `viewer.ts` | Layout, collapsing, search, outline, drawing, keys, and kitty image placement |
 | `print.ts` | Print mode: writes ANSI from the layout, and plots in half blocks |
-| `markdown.ts` | Prepares markdown cells for tui's markdown: math as Unicode text |
+| `markdown.ts` | Prepares markdown cells for tui's markdown: math as Unicode text, display math split out, common HTML as markdown |
 | `math.ts` | LaTeX math as one line of Unicode text |
 | `html.ts` | Turns an HTML `<table>` output into rows |
 | `png.ts` | A small PNG decoder for plot outputs (8-bit, not interlaced), with a fitted mode that averages a plot down as it decodes, and an encoder for enlarged plots |

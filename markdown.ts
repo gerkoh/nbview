@@ -1,6 +1,6 @@
 // Prepares a markdown cell for tui's markdown, which doesn't know Jupyter's extras: math in $…$
 // becomes Unicode text, escaped so the markdown shows it as it is, and $$…$$ paragraphs split out.
-import { latexToLines, latexToText } from "./math.ts"
+import { latexToLines, latexToText, subscript, superscript } from "./math.ts"
 
 /** Backslash-escapes ASCII punctuation, so markdown shows text as written (tui unescapes it). */
 const escapeMarkdown = (value: string) => value.replace(/[!-/:-@[-`{-~]/g, "\\$&")
@@ -19,6 +19,53 @@ function protect(source: string) {
   const restore = (text: string) => text.replace(/\u0000(\d+)\u0001/g, (_, i) => kept[Number(i)])
   return { masked, restore }
 }
+
+/** An attribute's value from an HTML tag's text. */
+const attribute = (tag: string, name: string) =>
+  new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag)?.slice(1).find((v) => v !== undefined) ?? ""
+
+/**
+ * Common HTML in markdown as the markdown it means: images and links as links, <br> as a line
+ * break, <b> <i> <code> <s> as their markdown, <sub> <sup> as Unicode; comments are dropped, and
+ * layout-only tags (<span>, <div>, <p>, <font>, <center>, <u>) are dropped for their text, and
+ * entities (&lt; &amp; &#8594;) become their characters.
+ * Code is left alone.
+ */
+export function inlineHtml(source: string): string {
+  const { masked, restore } = protect(source)
+  const out = masked
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<img\b[^>]*>/gi, (tag) => imageLink(attribute(tag, "alt"), attribute(tag, "src")))
+    .replace(/!\[([^\]]*)\]\(([^)\s]*)[^)]*\)/g, (_, alt, src) => imageLink(alt, src))
+    .replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, (whole, text) => {
+      const href = attribute(whole.slice(0, whole.indexOf(">") + 1), "href")
+      return href ? `[${text}](${href})` : text
+    })
+    .replace(/^(.*)$/gm, (line) => line.replace(/<br\s*\/?>/gi, /^\s*\|/.test(line) ? " " : "\\\n"))
+    .replace(/<\/?(?:b|strong)>/gi, "**")
+    .replace(/<\/?(?:i|em)>/gi, "*")
+    .replace(/<\/?(?:s|del|strike)>/gi, "~~")
+    .replace(/<code>([\s\S]*?)<\/code>/gi, (_, code) => "`" + code + "`")
+    .replace(/<kbd>([\s\S]*?)<\/kbd>/gi, (_, key) => "`" + key + "`")
+    .replace(/<sub>([^<]*)<\/sub>/gi, (_, text) => escapeMarkdown(subscript(text)))
+    .replace(/<sup>([^<]*)<\/sup>/gi, (_, text) => escapeMarkdown(superscript(text)))
+    .replace(/^[ \t]*<hr\s*\/?>[ \t]*$/gim, "---")
+    .replace(/<\/?(?:span|div|p|font|center|u|small|big|mark|section|article)\b[^>]*>/gi, "")
+    .replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, (whole, name: string) => {
+      const code = name[0] === "#" ? Number(name[1].toLowerCase() === "x" ? "0" + name.slice(1) : name.slice(1)) : NaN
+      const char = Number.isNaN(code) ? ENTITIES[name] : String.fromCodePoint(code)
+      return char === undefined ? whole : escapeMarkdown(char)
+    })
+  return restore(out)
+}
+
+const ENTITIES: Record<string, string> = {
+  lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: "\u00a0", ndash: "–", mdash: "—", hellip: "…",
+  times: "×", divide: "÷", rarr: "→", larr: "←", harr: "↔", rArr: "⇒", le: "≤", ge: "≥", ne: "≠",
+  plusmn: "±", deg: "°", middot: "·", bull: "•", copy: "©", trade: "™", check: "✓",
+}
+
+const imageLink = (alt: string, src: string) => `[image${alt ? ": " + escapeMarkdown(alt) : ""}](${src})`
 
 /**
  * Math in `source` as Unicode text: $$…$$, and $…$ where the opening $ is followed by a non-space,

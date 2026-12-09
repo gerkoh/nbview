@@ -70,17 +70,29 @@ check("inline math shows as Unicode, in tables and paragraphs", () => {
 check("display math sits on its own centred line", () => {
   const { app, screen } = open("fixtures/markdown.ipynb", 100, 40)
   app.press("]")
-  const rows = screen().split("\n")
+  const rows = screen().split("\n").map((line) => line.replace(/\s*┃$/, ""))
+  const shown = rows.join("\n")
   const row = rows.find((line) => line.includes("Attention(Q, K, V) = softmax(QKᵀ/√dₖ)V"))!
   assert.ok(row, screen())
   const text = "Attention(Q, K, V) = softmax(QKᵀ/√dₖ)V"
   const left = row.indexOf(text) - 2 // the page starts 2 columns in
   assert.equal(row.trim(), text)
   assert.ok(Math.abs(left - Math.floor((95 - text.length) / 2)) <= 1, `starts at ${left}`)
-  assert.match(screen(), /The paper's equation:\n\n\s+Attention.*\n\n\s+a = b\n\s+c = d\n\n  and inline math after it, dₖ = 64\./)
-  assert.match(screen(), /\$\$ not math in code \$\$/)
+  assert.match(shown, /The paper's equation:\n\n\s+Attention.*\n\n\s+a = b\n\s+c = d\n\n  and inline math after it, dₖ = 64\./)
+  assert.match(shown, /\$\$ not math in code \$\$/)
   // Rows of an align environment, each on its own line.
-  assert.match(screen(), /\n\s+a = b\n\s+c = d\n/)
+  assert.match(shown, /\n\s+a = b\n\s+c = d\n/)
+})
+
+check("common HTML in markdown shows as its text", () => {
+  const { screen } = open("fixtures/markdown.ipynb", 100, 70)
+  const shown = screen()
+  assert.match(shown, /image: Model architecture \(https:\/\/example\.com\/arch\.png\)/)
+  assert.doesNotMatch(shown, /<img|<!--|note to self|<b>bold|<br>/)
+  assert.match(shown, /\n  One\n  two, bold, italic, x = 1, H₂O, x², the paper \(https:\/\/arxiv\.org\/abs\/1706\.03762\)\./)
+  assert.match(shown, /image: diagram \(attachment:fig\.png\)/)
+  assert.match(shown, /x < y && y → z &bogus;/)
+  assert.match(shown, /A <b>tag in code<\/b> stays\./)
 })
 
 check("dollar signs that aren't math stay as written", () => {

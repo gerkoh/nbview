@@ -408,6 +408,9 @@ function script(items: Item[], map: Record<string, string>, mark: string): strin
   return `${mark}(${text})`
 }
 const sup = (items: Item[]) => script(items, SUP, "^")
+/** Text as Unicode superscript or subscript where every character has one, for HTML's <sup> and <sub>. */
+export const superscript = (text: string) => script([{ text, kind: "ord" }], SUP, "^")
+export const subscript = (text: string) => script([{ text, kind: "ord" }], SUB, "_")
 const sub = (items: Item[]) => script(items, SUB, "_")
 
 /** Commands, single characters, and runs of space. */
