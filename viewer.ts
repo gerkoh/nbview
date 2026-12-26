@@ -194,7 +194,8 @@ interface Match {
 
 /**
  * `maxRows` stops laying out cells once that many rows are ready, so the top of a huge notebook
- * prints as fast as a small one.
+ * prints as fast as a small one. `slowLayout`: a layout of every cell that takes more than this
+ * many milliseconds waits for a resize to end.
  */
 /**
  * How plots are shown. `kitty`: the PNG itself, sent once and placed at its cells with the kitty
@@ -215,7 +216,7 @@ export function createViewer(
   notebook: Notebook,
   name: string,
   onQuit: () => void,
-  { maxRows = Infinity, images = "tui" as ImageMode } = {},
+  { maxRows = Infinity, images = "tui" as ImageMode, slowLayout = 16 } = {},
 ) {
   const cells = notebook.cells
   const language: string =
@@ -258,6 +259,14 @@ export function createViewer(
   const flipped = new Set<string>() // `${cell}:${fold}`: <details> opened or closed from how the notebook has it
   let blocks: CellBlock[] = []
   let blockWidth = -1
+  // The size of the last frame, when it last changed, and how long the last layout of every cell
+  // took. While the terminal is being resized, a notebook that is slow to lay out keeps its old
+  // layout until the size has stayed the same for RESIZE_MS.
+  let frameSize = ""
+  let frameSizeSince = 0
+  let layoutCost = 0
+  let stale = false // the layout is for another width: a new one is waiting for the resize to end
+  const RESIZE_MS = 120
   let offset = 0
   // The cell last jumped to, which stays current even when the view can't scroll it to the top.
   let pinned: number | null = null
@@ -286,6 +295,9 @@ export function createViewer(
   let searching = false // the search field is open
   let query = ""
   let matches: Match[] = []
+  // Where each cell's matches start in `matches`: its source's at cell * 2, its outputs' at
+  // cell * 2 + 1, each ending where the next starts.
+  let matchStarts = new Int32Array(cells.length * 2 + 1)
   let matchIndex = -1
   let showOutline = false
   let focusWanted: string | null = null
@@ -621,12 +633,14 @@ export function createViewer(
 
   function runSearch() {
     matches = []
+    matchStarts = new Int32Array(cells.length * 2 + 1)
     matchIndex = -1
     const needle = query.toLowerCase()
     if (!needle) return
     cells.forEach((_, cell) => {
       const block = blockAt(cell)
       for (const part of ["source", "outputs"] as const) {
+        matchStarts[cell * 2 + (part === "source" ? 0 : 1)] = matches.length
         block[part].forEach((line, row) => {
           const hay = lineText(line).toLowerCase()
           for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + needle.length)) {
@@ -635,6 +649,7 @@ export function createViewer(
         })
       }
     })
+    matchStarts[cells.length * 2] = matches.length
   }
 
   function showMatch(frame: Frame, index: number) {
@@ -656,15 +671,42 @@ export function createViewer(
     showMatch(frame, index === -1 ? 0 : index)
   }
 
+  /** Highlights the matches in view. Only the cells in view are looked at, so any number of matches draws as fast. */
   function drawMatches(frame: Frame, rect: Rect, from: number) {
-    matches.forEach((match, i) => {
-      const row = shownRow(match.cell, match.part, match.row)
-      if (row === -1) return
-      if (row < from || row >= from + rect.rows) return
+    if (!matches.length) return
+    const to = from + rect.rows
+    const draw = (i: number, row: number) => {
+      const match = matches[i]
       const value = lineText(shown.lines[row])
       const x = rect.x + widthOf(value.slice(0, match.column))
       text(frame, x, rect.y + row - from, value.slice(match.column, match.column + match.length), i === matchIndex ? accent.matchCurrent : accent.match, rect)
-    })
+    }
+    for (const [cell, headerRow] of shown.cellRow) {
+      if (headerRow >= to) break
+      for (const part of ["source", "outputs"] as const) {
+        const group = cell * 2 + (part === "source" ? 0 : 1)
+        let i = matchStarts[group]
+        const end = matchStarts[group + 1]
+        const start = shown.partRow.get(`${cell}:${part}`)
+        if (i === end || start === undefined || start >= to || start + blocks[cell][part].length <= from) continue
+        if (part === "source" && shown.sourceRows.has(cell)) {
+          // Rows inside closed <details> aren't shown: ask for each.
+          for (; i < end; i++) {
+            const row = shownRow(cell, part, matches[i].row)
+            if (row >= from && row < to) draw(i, row)
+          }
+          continue
+        }
+        // The part's rows are shown one after another, and its matches are in row order: find the first in view.
+        let high = end
+        while (i < high) {
+          const middle = (i + high) >> 1
+          if (start + matches[middle].row < from) i = middle + 1
+          else high = middle
+        }
+        for (; i < end && start + matches[i].row < to; i++) draw(i, start + matches[i].row)
+      }
+    }
   }
 
   // ---------- images ----------
@@ -756,6 +798,8 @@ export function createViewer(
   }
 
   function drawImages(frame: Frame, rect: Rect, from: number) {
+    // Plots laid out for another width may not fit this one: they wait for the new layout.
+    if (stale) return
     if (images === "kitty") return placeImages(frame, rect, from)
     const next = new Map<string, Image>()
     for (const block of shown.images) {
@@ -803,7 +847,16 @@ export function createViewer(
     }
     const width = Math.min(page.columns - 1, 120)
     viewRows = page.rows
-    if (blockWidth !== width) {
+    const size = `${frame.rect.columns}x${frame.rect.rows}`
+    if (size !== frameSize) {
+      frameSize = size
+      frameSizeSince = frame.time
+    }
+    // Mid-resize, a notebook that takes long to lay out waits until the size stops changing.
+    stale = blockWidth !== width && blockWidth !== -1 && layoutCost > slowLayout && frame.time - frameSizeSince < RESIZE_MS
+    if (stale) frame.animate()
+    else if (blockWidth !== width) {
+      const began = Date.now()
       // A new layout moves every image: take down the old placements (kitty mode).
       for (const id of placed.keys()) frame.graphicsOut.push(Buffer.from(`\x1b_Ga=d,d=i,i=${id},q=2\x1b\\`, "latin1"))
       placed = new Map()
@@ -814,6 +867,7 @@ export function createViewer(
       assemble(frame)
       runSearch()
       offset = shown.cellRow.get(cell) ?? 0
+      layoutCost = Date.now() - began
     }
     offset = clamp(offset)
 

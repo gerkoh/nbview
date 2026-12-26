@@ -227,6 +227,53 @@ check("enlargePng: a valid PNG twice the size, each pixel repeated", () => {
   }
 })
 
+check("matches are highlighted wherever the view is, among 400,000 of them", () => {
+  const output = { output_type: "stream", name: "stdout", text: "a needle and a needle\n".repeat(200000) }
+  const notebook = { cells: [{ cell_type: "code" as const, source: "needle = 1", execution_count: 1, outputs: [output] }] }
+  const viewer = createViewer(notebook, "n", () => {})
+  const app = createTestApp({ columns: 60, rows: 12, view: viewer.view, keys: viewer.keys })
+  app.press("/")
+  for (const ch of "needle") app.press(ch)
+  app.press("enter")
+  assert.equal(viewer.state().matches, 400001)
+  const highlighted = () => {
+    let count = 0
+    for (let y = 0; y < 12; y++) for (let x = 0; x < 60; x++) if (app.cell(x, y).text === "l" && app.cell(x, y).bg !== app.cell(59, y).bg) count++
+    return count
+  }
+  assert.equal(highlighted(), 1 + 2 * 7, "the source's match and two on each of the 7 output rows in view")
+  for (let i = 0; i < 40; i++) app.press("pagedown")
+  assert.ok(viewer.state().offset > 300)
+  assert.equal(highlighted(), 2 * 9, "two on every row, deep in the output")
+  app.press("G")
+  assert.equal(highlighted(), 2 * 8, "and at the end, above the blank last row")
+})
+
+check("a slow layout waits for a resize to end; a fast one follows it", () => {
+  const notebook = { cells: [{ cell_type: "code" as const, source: "x = '" + "word ".repeat(30) + "'", execution_count: 1, outputs: [] }] }
+  const rowsOf = (slowLayout: number, then: (app: ReturnType<typeof createTestApp>, rows: () => number) => void) => {
+    const viewer = createViewer(notebook, "n", () => {}, { slowLayout })
+    const app = createTestApp({ columns: 100, rows: 20, view: viewer.view, keys: viewer.keys })
+    then(app, () => viewer.state().total)
+  }
+  rowsOf(-1, (app, rows) => {
+    const wide = rows()
+    app.resize(50, 20)
+    assert.equal(rows(), wide, "still the old layout just after the resize")
+    app.advance(60)
+    app.resize(40, 20)
+    app.advance(100)
+    assert.equal(rows(), wide, "and while the size keeps changing")
+    app.advance(150)
+    assert.ok(rows() > wide, "laid out again once the size has settled")
+  })
+  rowsOf(1000, (app, rows) => {
+    const wide = rows()
+    app.resize(40, 20)
+    assert.ok(rows() > wide, "a quick layout doesn't wait")
+  })
+})
+
 /** A one-code-cell notebook printed 60 columns wide, without its colours. */
 function printed(outputs: object[], source = "x", width = 60) {
   const notebook = { cells: [{ cell_type: "code" as const, source, execution_count: 1, outputs }] }
