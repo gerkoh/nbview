@@ -12,10 +12,10 @@
     "start": "./app"
   },
   "dependencies": {
-    "tui": "latest"
+    "tui": "^0.5.3"
   },
   "devDependencies": {
-    "scriptc": "latest"
+    "scriptc": "^0.6.0"
   },
   "description": "Read Jupyter notebooks in the terminal, and preview them in yazi",
   "license": "MIT"

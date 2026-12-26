@@ -119,6 +119,7 @@ const accent = {
   markdown: { fg: "#8b949e" } as StyleInput,
   out: { fg: "#d29922", bold: true } as StyleInput,
   error: { fg: "#f85149" } as StyleInput,
+  errorName: { fg: "#f85149", bold: true } as StyleInput,
   stderr: { fg: "#e3b341" } as StyleInput,
   muted: { fg: "#6e7681" } as StyleInput,
   current: { bg: "#1f2937", fg: "#f0f6fc", bold: true } as StyleInput,
@@ -344,7 +345,8 @@ export function createViewer(
 
   function layoutCell(frame: Frame, width: number, index: number): CellBlock {
     const s = (input: StyleInput) => frame.styles.style(input)
-    markdown ??= createMarkdown(frame.styles, frame.theme)
+    // Tables keep the open look of the DataFrame tables: a header rule and │ between columns.
+    markdown ??= createMarkdown(frame.styles, frame.theme, { tables: { border: "open" } })
     const body = Math.max(10, width - 2) // after the "│ " rail
     const rail = (style: StyleInput) => ({ text: "│ ", style: s(style) })
     const cell = cells[index]
@@ -427,7 +429,7 @@ export function createViewer(
           if (output.output_type === "error") {
             outputs.push([
               rail(accent.error),
-              { text: [output.ename, output.evalue].filter((part) => typeof part === "string" && part).join(": ") || "Error", style: s({ ...accent.error, bold: true }) },
+              { text: [output.ename, output.evalue].filter((part) => typeof part === "string" && part).join(": ") || "Error", style: s(accent.errorName) },
             ])
             plainBlock(outputs, stripAnsi((Array.isArray(output.traceback) ? output.traceback : []).filter((line) => typeof line === "string").join("\n")), accent.error, accent.error)
             continue
