@@ -67,13 +67,22 @@ export function pngSize(data: Uint8Array): { width: number; height: number } | n
   return png && { width: png.width, height: png.height }
 }
 
-const inflate = (png: Png) => inflateSync(png.idat.length === 1 ? png.idat[0] : Buffer.concat(png.idat))
+/** The image's filtered rows, or null when its data is damaged or cut short. */
+function inflate(png: Png): Uint8Array | null {
+  try {
+    const raw = inflateSync(png.idat.length === 1 ? png.idat[0] : Buffer.concat(png.idat))
+    return raw.length >= (png.width * png.bpp + 1) * png.height ? raw : null
+  } catch {
+    return null
+  }
+}
 
 export function decodePng(data: Uint8Array): Decoded | null {
   const png = parse(data)
   if (!png) return null
   const { width, height, type, bpp, palette, alpha } = png
   const raw = inflate(png)
+  if (!raw) return null
   const stride = width * bpp
   const out = new Uint8Array(stride * height)
   for (let y = 0; y < height; y++) {
@@ -112,7 +121,8 @@ export function decodePngFitted(data: Uint8Array, boxWidth: number, boxHeight: n
 
   // Growing a small image repeats its pixels: decode it whole and sample.
   if (width > W || height > H) {
-    const full = decodePng(data)!
+    const full = decodePng(data)
+    if (!full) return null
     for (let y = 0; y < height; y++) {
       const fromY = Math.floor((y * H) / height)
       const toY = Math.max(fromY + 1, Math.floor(((y + 1) * H) / height))
@@ -140,6 +150,7 @@ export function decodePngFitted(data: Uint8Array, boxWidth: number, boxHeight: n
   for (let x = 0; x < width; x++) startX[x] = Math.floor((x * W) / width)
   startX[width] = W
   const raw = inflate(png)
+  if (!raw) return null
   const stride = W * bpp
   let previous = new Uint8Array(stride)
   let current = new Uint8Array(stride)

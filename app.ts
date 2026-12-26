@@ -34,7 +34,7 @@ if (!path) {
   console.error("usage: nbview [--print [--width N] [--rows N]] <notebook.ipynb>")
   process.exit(2)
 }
-const notebook = JSON.parse(readFileSync(path, "utf8")) as Notebook
+const notebook = readNotebook(path)
 
 if (values.print) {
   const width = Number(values.width ?? process.stdout.columns ?? 80)
@@ -91,6 +91,23 @@ function writeCache(out: string, printed: string, images: PrintedImage[]) {
   const index = [String(lines), ...offsets.map(String), "images", ...placed]
   writeFileSync(temp, index.join("\n") + "\n")
   renameSync(temp, `${out}.idx`)
+}
+
+/** The notebook in a file; says what's wrong and exits when it can't be read as one. */
+function readNotebook(file: string): Notebook {
+  const fail = (why: string): never => {
+    console.error(`nbview: ${file}: ${why}`)
+    process.exit(1)
+  }
+  let parsed: any
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"))
+  } catch (error) {
+    fail(error instanceof SyntaxError ? "not a notebook (it isn't JSON)" : (error as Error).message)
+  }
+  if (Array.isArray(parsed?.worksheets)) fail("an nbformat 3 notebook, which nbview can't read; convert it with `jupyter nbconvert --to notebook`")
+  if (!Array.isArray(parsed?.cells)) fail("not a notebook (it has no cells)")
+  return parsed
 }
 
 /** Whether output holds ESC [ 2 J, which clears the screen. */

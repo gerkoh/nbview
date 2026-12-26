@@ -58,6 +58,25 @@ const joined = (value: unknown): string =>
 /** Removes terminal sequences from output text: CSI (colors, cursor), OSC (titles, links), others. */
 const stripAnsi = (value: string) =>
   value.replace(/\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g, "")
+/**
+ * Output text as a terminal leaves it: a carriage return goes back to the start of the line, so what
+ * follows writes over it (progress bars), and a backspace takes back one character.
+ */
+function overwritten(value: string) {
+  if (value.includes("\b")) while (/[^\n\b]\x08/.test(value)) value = value.replace(/[^\n\b]\x08/g, "")
+  if (!value.includes("\r")) return value
+  return value
+    .replace(/\r+\n/g, "\n")
+    .split("\n")
+    .map((row) => (row.includes("\r") ? row.split("\r").reduce((line, part) => part + line.slice(part.length)) : row))
+    .join("\n")
+}
+/** A cell's source, its line ends as \n. */
+const sourceOf = (cell: Cell) => joined(cell.source).replace(/\r\n?/g, "\n")
+/** Adds rows one at a time: a spread of a very long output overflows the stack. */
+function append<T>(into: T[], rows: T[]) {
+  for (const row of rows) into.push(row)
+}
 const lineText = (line: Line) => line.map((span) => span.text).join("")
 
 // ---------- palette ----------
@@ -99,7 +118,7 @@ const BUILTINS = new Set(
   ),
 )
 const TOKEN =
-  /(#.*$)|("""[\s\S]*?"""|'''[\s\S]*?'''|[rbfuRBFU]{0,2}"(?:\\.|[^"\\\n])*"|[rbfuRBFU]{0,2}'(?:\\.|[^'\\\n])*')|(@[\w.]+)|(\b\d[\d_]*\.?\d*(?:e[+-]?\d+)?\b)|([A-Za-z_]\w*)/gm
+  /(#.*$)|([rbfuRBFU]{0,2}"""[\s\S]*?"""|[rbfuRBFU]{0,2}'''[\s\S]*?'''|[rbfuRBFU]{0,2}"(?:\\.|[^"\\\n])*"|[rbfuRBFU]{0,2}'(?:\\.|[^'\\\n])*')|(@[\w.]+)|(\b\d[\d_]*\.?\d*(?:e[+-]?\d+)?\b)|([A-Za-z_]\w*)/gm
 
 /** Python source as [text, kind] tokens, one array per source line. */
 function highlight(source: string): [string, string][][] {
@@ -220,7 +239,7 @@ export function createViewer(
   // Markdown headings: the level and title of the first heading in each markdown cell.
   const headings = cells.map((cell) => {
     if (cell.cell_type !== "markdown") return null
-    const found = /^(#{1,6})\s+(.+)$/m.exec(joined(cell.source))
+    const found = /^(#{1,6})[ \t]+(.+)$/m.exec(sourceOf(cell))
     return found ? { level: found[1].length, title: found[2].replace(/[*_`]/g, "").trim() } : null
   })
   /** The cell after the last one in the section a heading cell starts. */
@@ -321,17 +340,27 @@ export function createViewer(
             }
           }
         }
-        layoutBlocks(splitBlocks(joined(cell.source)), "")
+        layoutBlocks(splitBlocks(sourceOf(cell)), "")
       } else if (cell.cell_type === "raw") {
-        plainBlock(source, joined(cell.source), accent.muted, accent.muted)
+        plainBlock(source, sourceOf(cell), accent.muted, accent.muted)
       } else {
-        for (const tokens of highlight(joined(cell.source))) {
+        for (const tokens of highlight(sourceOf(cell))) {
           let row: Line = [rail(accent.code)]
           let used = 0
           for (const [value, kind] of tokens) {
             let rest = value
             while (rest) {
-              const piece = truncate(rest, body - used, "") || rest.slice(0, 1)
+              let piece = truncate(rest, body - used, "")
+              if (!piece) {
+                // A wide character that doesn't fit the columns left goes whole onto the next row.
+                if (used > 0) {
+                  source.push(row)
+                  row = [rail(accent.code)]
+                  used = 0
+                  continue
+                }
+                piece = String.fromCodePoint(rest.codePointAt(0)!)
+              }
               row.push({ text: piece, style: s(syntax[kind]) })
               used += widthOf(piece)
               rest = rest.slice(piece.length)
@@ -346,7 +375,7 @@ export function createViewer(
         }
         for (const output of cell.outputs ?? []) {
           if (output.output_type === "stream") {
-            plainBlock(outputs, stripAnsi(joined(output.text)), output.name === "stderr" ? accent.stderr : plain, accent.muted)
+            plainBlock(outputs, overwritten(stripAnsi(joined(output.text))), output.name === "stderr" ? accent.stderr : plain, accent.muted)
             continue
           }
           if (output.output_type === "error") {
@@ -364,21 +393,23 @@ export function createViewer(
           const table = output.data?.["text/html"] ? parseTable(joined(output.data["text/html"])) : null
           if (image) {
             // A terminal cell is about twice as tall as it is wide.
-            let columns = Math.min(body, Math.round(image.width / 8))
+            let columns = Math.max(1, Math.min(body, Math.round(image.width / 8)))
             let rows = Math.max(1, Math.round((columns * image.height) / image.width / 2))
             if (rows > 28) {
               rows = 28
-              columns = Math.round((rows * 2 * image.width) / image.height)
+              columns = Math.max(1, Math.round((rows * 2 * image.width) / image.height))
             }
             images.push({ start: outputs.length, rows, columns, source: image, key: `${index}:${images.length}` })
             for (let i = 0; i < rows; i++) outputs.push([rail(accent.out)])
           } else if (output.data?.["image/png"]) {
             plainBlock(outputs, "[image/png that nbview could not decode]", accent.muted, accent.out)
           } else if (table) {
-            outputs.push(...tableLines(table.header, table.body, body).map((line) => [rail(accent.out), ...line.map((span) => ({ text: span.text, style: s(span.style) }))]))
+            for (const line of tableLines(table.header, table.body, body)) {
+              outputs.push([rail(accent.out), ...line.map((span) => ({ text: span.text, style: s(span.style) }))])
+            }
             if (table.after) plainBlock(outputs, table.after, accent.muted, accent.out)
           } else {
-            plainBlock(outputs, stripAnsi(joined(output.data?.["text/plain"])), plain, accent.out)
+            plainBlock(outputs, overwritten(stripAnsi(joined(output.data?.["text/plain"]))), plain, accent.out)
           }
         }
       }
@@ -389,8 +420,8 @@ export function createViewer(
   /** A table as rows of [text, style] spans, its columns fitted into `width`. */
   function tableLines(header: string[][], rows: string[][], width: number) {
     const all = [...header, ...rows]
-    const count = Math.max(...all.map((row) => row.length))
-    const widths = Array.from({ length: count }, (_, c) => Math.min(24, Math.max(1, ...all.map((row) => widthOf(row[c] ?? "")))))
+    const count = all.reduce((most, row) => Math.max(most, row.length), 0)
+    const widths = Array.from({ length: count }, (_, c) => Math.min(24, all.reduce((most, row) => Math.max(most, widthOf(row[c] ?? "")), 1)))
     // Keep the columns that fit; the rest become one "…" column.
     let shown = 0
     let used = 0
@@ -466,7 +497,7 @@ export function createViewer(
   }
 
   function summary(index: number) {
-    const first = joined(cells[index].source).split("\n").find((line) => line.trim()) ?? ""
+    const first = sourceOf(cells[index]).split("\n").find((line) => line.trim()) ?? ""
     return cells[index].cell_type === "markdown" ? first.replace(/^#+\s*/, "").trim() : first.trim()
   }
 
@@ -518,7 +549,7 @@ export function createViewer(
             lines.push(open[fold] ? line.map((span, i) => (i === at ? { ...span, text: "▾ " } : span)) : line)
           })
           sourceRows.set(index, map)
-        } else lines.push(...block.source)
+        } else append(lines, block.source)
         if (block.outputs.length && outputsHidden.has(index)) {
           lines.push([
             { text: "│ ", style: s(accent.out) },
@@ -527,7 +558,7 @@ export function createViewer(
         } else if (block.outputs.length) {
           partRow.set(`${index}:outputs`, lines.length)
           for (const image of block.images) images.push({ ...image, start: lines.length + image.start })
-          lines.push(...block.outputs)
+          append(lines, block.outputs)
         }
       }
       lines.push([])

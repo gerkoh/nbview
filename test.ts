@@ -227,6 +227,44 @@ check("enlargePng: a valid PNG twice the size, each pixel repeated", () => {
   }
 })
 
+/** A one-code-cell notebook printed 60 columns wide, without its colours. */
+function printed(outputs: object[], source = "x", width = 60) {
+  const notebook = { cells: [{ cell_type: "code" as const, source, execution_count: 1, outputs }] }
+  return printNotebookWithImages(notebook as any, "n", width).text.replace(/\x1b\[[0-9;]*m/g, "")
+}
+
+check("a progress bar shows its last state: carriage returns and backspaces write over", () => {
+  const bar = "\r  0%|          | 0/3\r 50%|#####     | 1/3\r100%|##########| 3/3 [00:01]\nab\bc\ndone\r\n"
+  const text = printed([{ output_type: "stream", name: "stderr", text: bar }])
+  assert.match(text, /│ 100%\|##########\| 3\/3 \[00:01\]\n│ ac\n│ done\n/)
+  assert.doesNotMatch(text, /50%|␍|␈/)
+})
+
+check("entities in hex, out of range or unknown don't stop a table or a markdown cell", () => {
+  const html = "<table><tr><td>it&#x27;s</td><td>&#99999999999;</td><td>&toString;</td></tr></table>"
+  assert.match(printed([{ output_type: "execute_result", data: { "text/html": html } }], "x", 80), /it's │ &#99999999999; │ &toString;/)
+  const notebook = { cells: [{ cell_type: "markdown" as const, source: "a &#x27; &#99999999999; &constructor; &rarr; b" }] }
+  assert.match(printNotebookWithImages(notebook, "n", 80).text, /a ' &#99999999999; &constructor; → b/)
+})
+
+check("an output of 200,000 lines prints", () => {
+  const text = printed([{ output_type: "stream", name: "stdout", text: "line\n".repeat(200000) }])
+  assert.equal(text.split("\n").length, 200000 + 4)
+})
+
+check("a damaged PNG leaves its rows empty instead of stopping the print", () => {
+  // A whole header (10 by 10, RGBA) and image data cut short.
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk"
+  assert.equal(decodePng(Buffer.from(png, "base64")), null)
+  assert.match(printed([{ output_type: "display_data", data: { "image/png": png } }]), /│ x\n│\n/)
+})
+
+check("code wraps before a wide character that doesn't fit, and reads \\r\\n as line ends", () => {
+  const text = printed([], "a = 1\r\nb = '" + "😀".repeat(30) + "'", 34)
+  assert.doesNotMatch(text, /\ufffd|␍/)
+  assert.match(text, /│ a = 1\n│ b = '(😀){13}\n│ (😀){16}\n│ 😀'\n/)
+})
+
 check("print lists each plot with its rows, for the yazi preview", () => {
   if (!existsSync(real)) return
   const { text, images } = printNotebookWithImages(JSON.parse(readFileSync(real, "utf8")), "a", 70)

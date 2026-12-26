@@ -1,5 +1,6 @@
 // Prepares a markdown cell for tui's markdown, which doesn't know Jupyter's extras: math in $…$
 // becomes Unicode text, escaped so the markdown shows it as it is, and $$…$$ paragraphs split out.
+import { entityChar } from "./html.ts"
 import { latexToLines, latexToText, subscript, superscript } from "./math.ts"
 
 /** Backslash-escapes ASCII punctuation, so markdown shows text as written (tui unescapes it). */
@@ -52,17 +53,10 @@ export function inlineHtml(source: string): string {
     .replace(/^[ \t]*<hr\s*\/?>[ \t]*$/gim, "---")
     .replace(/<\/?(?:span|div|p|font|center|u|small|big|mark|section|article)\b[^>]*>/gi, "")
     .replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, (whole, name: string) => {
-      const code = name[0] === "#" ? Number(name[1].toLowerCase() === "x" ? "0" + name.slice(1) : name.slice(1)) : NaN
-      const char = Number.isNaN(code) ? ENTITIES[name] : String.fromCodePoint(code)
+      const char = entityChar(name)
       return char === undefined ? whole : escapeMarkdown(char)
     })
   return restore(out)
-}
-
-const ENTITIES: Record<string, string> = {
-  lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: "\u00a0", ndash: "–", mdash: "—", hellip: "…",
-  times: "×", divide: "÷", rarr: "→", larr: "←", harr: "↔", rArr: "⇒", le: "≤", ge: "≥", ne: "≠",
-  plusmn: "±", deg: "°", middot: "·", bull: "•", copy: "©", trade: "™", check: "✓",
 }
 
 const imageLink = (alt: string, src: string) => `[image${alt ? ": " + escapeMarkdown(alt) : ""}](${src})`

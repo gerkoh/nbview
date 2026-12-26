@@ -6,15 +6,24 @@ export interface HtmlTable {
   after: string // text after the table, such as "5 rows × 3 columns"
 }
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " ", times: "×" }
+const ENTITIES: Record<string, string> = {
+  lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: "\u00a0", ndash: "–", mdash: "—", hellip: "…",
+  times: "×", divide: "÷", rarr: "→", larr: "←", harr: "↔", rArr: "⇒", le: "≤", ge: "≥", ne: "≠",
+  plusmn: "±", deg: "°", middot: "·", bull: "•", copy: "©", trade: "™", check: "✓",
+}
+
+/** The character an entity names (amp, #39, #x27), or undefined when it's unknown or not a character. */
+export function entityChar(name: string): string | undefined {
+  if (name[0] !== "#") return Object.hasOwn(ENTITIES, name) ? ENTITIES[name] : undefined
+  const code = /^#x[\da-f]+$/i.test(name) ? parseInt(name.slice(2), 16) : /^#\d+$/.test(name) ? Number(name.slice(1)) : NaN
+  return code <= 0x10ffff ? String.fromCodePoint(code) : undefined
+}
 
 export function decodeText(html: string): string {
   return html
     .replace(/<br\s*\/?>/gi, " ")
     .replace(/<[^>]+>/g, "")
-    .replace(/&(#?\w+);/g, (whole, name: string) =>
-      ENTITIES[name] ?? (name.startsWith("#") ? String.fromCodePoint(Number(name.slice(1))) : whole),
-    )
+    .replace(/&(#?\w+);/g, (whole, name: string) => entityChar(name) ?? whole)
     .replace(/\s+/g, " ")
     .trim()
 }
