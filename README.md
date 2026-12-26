@@ -141,6 +141,10 @@ When `./app` is built and no older than the code, the tests also hold the native
 prints. It checks types as it runs, so it can stop on a value Node lets through: run
 `npm run build && npm test` before relying on a change. CI does both on Linux and macOS.
 
+Dependencies are kept current by [Renovate](https://docs.renovatebot.com) (`renovate.json`): an
+update that has been public for a week and passes CI merges itself, and one that fails stays open as
+a pull request. `.npmrc` holds `npm install` to the same week.
+
 | File | What it does |
 | --- | --- |
 | `app.ts` | Command line: the viewer, print mode, the cache for yazi, and `--enlarge` |
