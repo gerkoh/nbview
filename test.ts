@@ -59,10 +59,10 @@ check("o hides one cell's outputs, O hides all", () => {
 
 check("inline math shows as Unicode, in tables and paragraphs", () => {
   const { screen } = open("fixtures/markdown.ipynb", 100, 30)
-  assert.match(screen(), /\n  B\s+│ batch size/)
-  assert.match(screen(), /\n  d_model\s+│ width of every token vector/)
-  assert.match(screen(), /\n  dₖ = dᵥ = d_model\/h\s+│ width of one head/)
-  assert.match(screen(), /\n  \|p − q\|\s+│ distance/)
+  assert.match(screen(), /\n  │ B\s+│ batch size/)
+  assert.match(screen(), /\n  │ d_model\s+│ width of every token vector/)
+  assert.match(screen(), /\n  │ dₖ = dᵥ = d_model\/h\s+│ width of one head/)
+  assert.match(screen(), /\n  │ \|p − q\|\s+│ distance/)
   assert.match(screen(), /Attention is softmax\(QKᵀ\/√dₖ\)V, with ϵ = 10⁻⁹\./)
   assert.doesNotMatch(screen(), /\$d_/)
 })
@@ -75,13 +75,13 @@ check("display math sits on its own centred line", () => {
   const row = rows.find((line) => line.includes("Attention(Q, K, V) = softmax(QKᵀ/√dₖ)V"))!
   assert.ok(row, screen())
   const text = "Attention(Q, K, V) = softmax(QKᵀ/√dₖ)V"
-  const left = row.indexOf(text) - 2 // the page starts 2 columns in
-  assert.equal(row.trim(), text)
-  assert.ok(Math.abs(left - Math.floor((95 - text.length) / 2)) <= 1, `starts at ${left}`)
-  assert.match(shown, /The paper's equation:\n\n\s+Attention.*\n\n\s+a = b\n\s+c = d\n\n  and inline math after it, dₖ = 64\./)
+  const left = row.indexOf(text) - 4 // the page starts 2 columns in, and the rail takes 2
+  assert.equal(row.trim(), "│" + " ".repeat(left + 1) + text)
+  assert.ok(Math.abs(left - Math.floor((93 - text.length) / 2)) <= 1, `starts at ${left}`)
+  assert.match(shown, /The paper's equation:\n  │\n  │\s+Attention.*\n  │\n  │\s+a = b\n  │\s+c = d\n  │\n  │ and inline math after it, dₖ = 64\./)
   assert.match(shown, /\$\$ not math in code \$\$/)
   // Rows of an align environment, each on its own line.
-  assert.match(shown, /\n\s+a = b\n\s+c = d\n/)
+  assert.match(shown, /\n  │\s+a = b\n  │\s+c = d\n/)
 })
 
 check("common HTML in markdown shows as its text", () => {
@@ -89,7 +89,7 @@ check("common HTML in markdown shows as its text", () => {
   const shown = screen()
   assert.match(shown, /image: Model architecture \(https:\/\/example\.com\/arch\.png\)/)
   assert.doesNotMatch(shown, /<img|<!--|note to self|<b>bold|<br>/)
-  assert.match(shown, /\n  One\n  two, bold, italic, x = 1, H₂O, x², the paper \(https:\/\/arxiv\.org\/abs\/1706\.03762\)\./)
+  assert.match(shown, /\n  │ One\n  │ two, bold, italic, x = 1, H₂O, x², the paper \(https:\/\/arxiv\.org\/abs\/1706\.03762\)\./)
   assert.match(shown, /image: diagram \(attachment:fig\.png\)/)
   assert.match(shown, /x < y && y → z &bogus;/)
   assert.match(shown, /A <b>tag in code<\/b> stays\./)
@@ -99,11 +99,11 @@ check("details start closed; e opens the next one in view, E toggles all, search
   const { app, screen, viewer } = open("fixtures/markdown.ipynb", 100, 70)
   const shown = () => screen().replace(/\s*┃$/gm, "")
   assert.match(shown(), /1\. Why scale by √dₖ\?/)
-  assert.match(shown(), /\n  ▸ Answer\n\n  2\. Why multiple heads\?\n\n  ▸ Answer\n/)
+  assert.match(shown(), /\n  │ ▸ Answer\n  │\n  │ 2\. Why multiple heads\?\n  │\n  │ ▸ Answer\n/)
   assert.doesNotMatch(shown(), /saturates|subspace/)
-  assert.match(shown(), /▾ Already open\n\n    Shown from the start\./)
+  assert.match(shown(), /▾ Already open\n  │\n  │   Shown from the start\./)
   app.press("e")
-  assert.match(shown(), /▾ Answer\n\n    Dot products grow with dₖ, which saturates the softmax\.\n/)
+  assert.match(shown(), /▾ Answer\n  │\n  │   Dot products grow with dₖ, which saturates the softmax\.\n/)
   assert.doesNotMatch(shown(), /subspace/)
   app.press("e")
   assert.match(shown(), /subspace/)

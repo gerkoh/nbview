@@ -332,10 +332,11 @@ export function createViewer(
         const markdownLines = (text: string, columns: number) => markdown!.lines(inlineMath(inlineHtml(text)), columns)
         // Display math goes on its own line, centred; a <details> body is indented under its summary.
         const layoutBlocks = (parts: Block[], indent: string) => {
-          const columns = Math.max(10, width - indent.length)
-          const push = (line: Line) => source.push(indent && line.length ? [{ text: indent, style: s(plain) }, ...line] : line)
+          const columns = Math.max(10, body - indent.length)
+          const push = (line: Line) =>
+            source.push(indent && line.length ? [rail(accent.markdown), { text: indent, style: s(plain) }, ...line] : [rail(accent.markdown), ...line])
           for (const block of parts) {
-            if (source.length) source.push([])
+            if (source.length) push([])
             if (block.kind === "markdown") markdownLines(block.text, columns).forEach(push)
             else if (block.kind === "math") {
               for (const piece of block.lines.flatMap((line) => wrap(line, columns))) {
@@ -538,6 +539,9 @@ export function createViewer(
         header.push({ text: `  ${summary(index)}`, style: s(accent.muted) })
         header.push({ text: `  ⋯ ${block.source.length} line${block.source.length === 1 ? "" : "s"}`, style: s(accent.muted) })
       }
+      // A rule from the header to the edge, so each cell's start shows.
+      const used = header.reduce((sum, span) => sum + widthOf(span.text), 0)
+      if (blockWidth - used > 2) header.push({ text: " " + "─".repeat(blockWidth - used - 1), style: s(accent.muted) })
       cellRow.set(index, lines.length)
       headerRows.set(lines.length, index)
       lines.push(header)
