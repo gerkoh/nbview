@@ -187,8 +187,6 @@ if (existsSync(real)) check("real notebook: plot cell and 80x24", () => {
   assert.match(screen(), /[▀▄█]/)
 })
 
-if (failures) process.exit(1)
-
 check("kitty mode: sends a PNG once, places it cropped, removes it when scrolled away", () => {
   if (!existsSync(real)) return
   const notebook = JSON.parse(readFileSync(real, "utf8"))
@@ -393,8 +391,8 @@ check("the command line: piped output prints, and mistakes are said in one line"
 })
 
 // The native build (npm run build) checks types as it runs, so it can stop where Node goes on:
-// it is held to Node's output whenever it is there and no older than the code.
-const sources = readdirSync(".").filter((file) => file.endsWith(".ts") && file !== "test.ts")
+// it is held to Node's output whenever it is there and no older than the code and the dependencies.
+const sources = [...readdirSync(".").filter((file) => file.endsWith(".ts") && file !== "test.ts"), "package-lock.json"]
 const native = existsSync("app") && sources.every((file) => statSync(file).mtimeMs <= statSync("app").mtimeMs)
 if (!native) console.log("skip the native build's checks: ./app is missing or older than the code (npm run build)")
 else check("the native build prints what Node prints, broken notebooks too", () => {
@@ -427,3 +425,6 @@ check("print lists each plot with its rows, for the yazi preview", () => {
     assert.match(lines[image.start], /[▀▄█]/, "its rows hold the half blocks")
   }
 })
+
+// After every check: a failure anywhere above fails the run.
+if (failures) process.exitCode = 1
