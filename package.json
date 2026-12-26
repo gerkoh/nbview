@@ -2,6 +2,9 @@
   "name": "nbview",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "node app.ts",
     "test": "node test.ts",
