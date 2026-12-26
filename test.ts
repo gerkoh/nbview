@@ -249,6 +249,18 @@ check("matches are highlighted wherever the view is, among 400,000 of them", () 
   assert.equal(highlighted(), 2 * 8, "and at the end, above the blank last row")
 })
 
+check("a resize keeps the current match", () => {
+  const { app, viewer } = open("fixtures/sample.ipynb")
+  app.press("/")
+  for (const ch of "attention") app.press(ch)
+  app.press("enter")
+  app.press("n")
+  const before = viewer.state()
+  assert.ok(before.matchIndex > 0 && before.matches > before.matchIndex)
+  app.resize(70, 30)
+  assert.equal(viewer.state().matchIndex, before.matchIndex)
+})
+
 check("a slow layout waits for a resize to end; a fast one follows it", () => {
   const notebook = { cells: [{ cell_type: "code" as const, source: "x = '" + "word ".repeat(30) + "'", execution_count: 1, outputs: [] }] }
   const rowsOf = (slowLayout: number, then: (app: ReturnType<typeof createTestApp>, rows: () => number) => void) => {

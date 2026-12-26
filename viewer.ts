@@ -865,7 +865,10 @@ export function createViewer(
       layoutFrame = frame
       blockWidth = width
       assemble(frame)
+      // The same search at the new width: stay on the match that was current.
+      const current = matchIndex
       runSearch()
+      matchIndex = Math.min(current, matches.length - 1)
       offset = shown.cellRow.get(cell) ?? 0
       layoutCost = Date.now() - began
     }
