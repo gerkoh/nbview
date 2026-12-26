@@ -1,5 +1,6 @@
 // Headless checks: node test.ts
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { createTestApp } from "tui"
 import { createViewer } from "./viewer.ts"
@@ -366,6 +367,27 @@ check("a notebook with broken cells and outputs shows what it can", () => {
   const app = createTestApp({ columns: 8, rows: 2, view: viewer.view, keys: viewer.keys })
   for (const key of ["]", "c", "o", "O", "E", "t", "/", "o", "enter", "n", "G"]) app.press(key)
   assert.match(createTestApp({ columns: 60, rows: 6, view: viewer.view, keys: viewer.keys }).screen()[0], /3 cells · python/)
+})
+
+check("the command line: piped output prints, and mistakes are said in one line", () => {
+  const run = (...args: string[]) => spawnSync(process.execPath, ["app.ts", ...args], { encoding: "utf8" })
+  const piped = run("fixtures/sample.ipynb")
+  assert.equal(piped.status, 0)
+  assert.match(piped.stdout, /\[1\] markdown/)
+  assert.equal(run("--print", "--rows", "3", "fixtures/sample.ipynb").stdout.split("\n").length, 4)
+  for (const [args, status, message] of [
+    [["--bogus", "fixtures/sample.ipynb"], 2, /^nbview: Unknown option '--bogus'\nusage: nbview/],
+    [["--print", "--width", "abc", "fixtures/sample.ipynb"], 2, /^nbview: --width takes a whole number of 1 or more, not "abc"\n/],
+    [[], 2, /^usage: nbview/],
+    [["nope.ipynb"], 1, /^nbview: nope\.ipynb: ENOENT[^\n]*\n$/],
+    [["README.md"], 1, /^nbview: README\.md: not a notebook \(it isn't JSON\)\n$/],
+    [["package.json"], 1, /^nbview: package\.json: not a notebook \(it has no cells\)\n$/],
+  ] as const) {
+    const result = run(...args)
+    assert.equal(result.status, status, args.join(" "))
+    assert.match(result.stderr, message)
+  }
+  assert.match(run("--help").stdout, /^usage: nbview/)
 })
 
 check("print lists each plot with its rows, for the yazi preview", () => {

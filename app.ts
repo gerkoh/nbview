@@ -11,37 +11,77 @@ import { enlargePng } from "./png.ts"
 import { type PrintedImage, printNotebookWithImages } from "./print.ts"
 import { createViewer, imageModeOf, type Notebook } from "./viewer.ts"
 
-const { values, positionals } = parseArgs({
-  allowPositionals: true,
-  options: {
-    print: { type: "boolean" },
-    width: { type: "string" },
-    rows: { type: "string" },
-    out: { type: "string" },
-    enlarge: { type: "string" },
-  },
-})
-const path = positionals[0]
-if (path && typeof values.enlarge === "string" && typeof values.out === "string") {
-  // One plot, enlarged when the yazi preview first shows it: each pixel repeated N times each way.
-  const scale = Math.max(1, Math.min(4, Number(values.enlarge) | 0))
-  const temp = `${values.out}.${process.pid}`
-  writeFileSync(temp, enlargePng(readFileSync(path), scale))
-  renameSync(temp, values.out)
+const USAGE = `usage: nbview <notebook.ipynb>                                  the viewer
+       nbview --print [--width N] [--rows N] <notebook.ipynb>   the notebook as ANSI text
+       nbview --print [--width N] --out FILE <notebook.ipynb>   FILE, FILE.idx and the plots
+       nbview --enlarge N --out OUT.png IN.png                  a plot N times larger`
+
+/** Says what's wrong with the command line and exits. */
+function usage(why?: string): never {
+  if (why) console.error(`nbview: ${why}`)
+  console.error(USAGE)
+  process.exit(2)
+}
+
+function args() {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      options: {
+        print: { type: "boolean" },
+        width: { type: "string" },
+        rows: { type: "string" },
+        out: { type: "string" },
+        enlarge: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
+    })
+  } catch (error) {
+    usage((error as Error).message.split(". To specify")[0])
+  }
+}
+/** A count option's value: a whole number of at least 1, or `otherwise` when it isn't given. */
+function countOf(name: string, value: unknown, otherwise: number) {
+  if (typeof value !== "string") return otherwise
+  const count = Number(value)
+  if (!Number.isInteger(count) || count < 1) usage(`--${name} takes a whole number of 1 or more, not "${value}"`)
+  return count
+}
+
+const { values, positionals } = args()
+if (values.help) {
+  console.log(USAGE)
   process.exit(0)
 }
-if (!path) {
-  console.error("usage: nbview [--print [--width N] [--rows N]] <notebook.ipynb>")
-  process.exit(2)
+const path = positionals[0]
+if (!path) usage()
+if (typeof values.enlarge === "string") {
+  // One plot, enlarged when the yazi preview first shows it: each pixel repeated N times each way.
+  if (typeof values.out !== "string") usage("--enlarge needs --out OUT.png")
+  const scale = Math.min(4, countOf("enlarge", values.enlarge, 1))
+  const temp = `${values.out}.${process.pid}`
+  try {
+    writeFileSync(temp, enlargePng(readFileSync(path), scale))
+    renameSync(temp, values.out)
+  } catch (error) {
+    console.error(`nbview: ${(error as Error).message}`)
+    process.exit(1)
+  }
+  process.exit(0)
 }
 const notebook = readNotebook(path)
 
-if (values.print) {
-  const width = Number(values.width ?? process.stdout.columns ?? 80)
-  const rows = values.rows ? Number(values.rows) : Infinity
+// With no terminal to draw on or to read keys from (a pipe, a file), the notebook is printed.
+if (values.print || !process.stdout.isTTY || !process.stdin.isTTY) {
+  const width = countOf("width", values.width, process.stdout.columns || 80)
+  const rows = countOf("rows", values.rows, Infinity)
   const printed = printNotebookWithImages(notebook, basename(path), width, rows)
   if (typeof values.out === "string") writeCache(values.out, printed.text, printed.images)
-  else process.stdout.write(printed.text)
+  else {
+    // A reader that stops early (`nbview … | head`) closes the pipe: that ends the print quietly.
+    process.stdout.on("error", () => process.exit(0))
+    process.stdout.write(printed.text)
+  }
 } else {
   const viewer = createViewer(notebook, basename(path), () => app.exit(0), { images: imageModeOf(process.env) })
   // Watches what's written for the screen clear (ESC [ 2 J), so images go out the moment it's done.

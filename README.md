@@ -34,6 +34,10 @@ node app.ts notebook.ipynb
 | `t` | Outline of the headings; Enter jumps, Esc returns |
 | `q` | Quit |
 
+Piped or redirected (`nbview notebook.ipynb | less -R`), it prints the notebook instead of opening
+the viewer. A file that isn't quite a notebook still shows what it has: cells and outputs that can't
+be read are left out.
+
 Handy alias:
 
 ```sh
