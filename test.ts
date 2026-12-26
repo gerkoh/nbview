@@ -261,6 +261,27 @@ check("a resize keeps the current match", () => {
   assert.equal(viewer.state().matchIndex, before.matchIndex)
 })
 
+check("a resize keeps the place in a long cell, and the current match in view", () => {
+  const output = { output_type: "stream", name: "stdout", text: Array.from({ length: 400 }, (_, i) => `row ${i} of a long output that wraps when the view is narrow\n`).join("") }
+  const notebook = { cells: [{ cell_type: "code" as const, source: "x", execution_count: 1, outputs: [output] }, { cell_type: "markdown" as const, source: "end" }] }
+  const viewer = createViewer(notebook, "n", () => {})
+  const app = createTestApp({ columns: 100, rows: 20, view: viewer.view, keys: viewer.keys })
+  const screen = () => app.screen().join("\n")
+  app.press("/")
+  for (const ch of "row 250 ") app.press(ch)
+  app.press("enter")
+  assert.match(screen(), /row 250 of/)
+  app.resize(40, 20)
+  assert.match(screen(), /row 250 of/, "the match is still in view after the output wraps")
+  assert.equal(viewer.state().matchIndex, 0)
+  app.press("escape")
+  for (let i = 0; i < 5; i++) app.press("pagedown")
+  const before = viewer.state().offset / viewer.state().total
+  app.resize(100, 20)
+  const after = viewer.state().offset / viewer.state().total
+  assert.ok(Math.abs(after - before) < 0.02, `was ${before.toFixed(3)} of the way down, now ${after.toFixed(3)}`)
+})
+
 check("a slow layout waits for a resize to end; a fast one follows it", () => {
   const notebook = { cells: [{ cell_type: "code" as const, source: "x = '" + "word ".repeat(30) + "'", execution_count: 1, outputs: [] }] }
   const rowsOf = (slowLayout: number, then: (app: ReturnType<typeof createTestApp>, rows: () => number) => void) => {

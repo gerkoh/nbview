@@ -595,6 +595,14 @@ export function createViewer(
     return cell
   }
 
+  /** The rows a shown cell takes, from its header to the next cell's. */
+  function cellRows(cell: number) {
+    const top = shown.cellRow.get(cell)
+    if (top === undefined) return 1
+    for (const row of shown.headerRows.keys()) if (row > top) return row - top
+    return Math.max(1, shown.lines.length - top)
+  }
+
   function visibleCells() {
     return [...shown.cellRow.keys()]
   }
@@ -850,6 +858,7 @@ export function createViewer(
       rows: Math.max(1, body.rows - 1),
     }
     const width = Math.min(page.columns - 1, 120)
+    const rowsBefore = viewRows
     viewRows = page.rows
     const size = `${frame.rect.columns}x${frame.rect.rows}`
     if (size !== frameSize) {
@@ -864,7 +873,11 @@ export function createViewer(
       // A new layout moves every image: take down the old placements (kitty mode).
       for (const id of placed.keys()) frame.graphicsOut.push(Buffer.from(`\x1b_Ga=d,d=i,i=${id},q=2\x1b\\`, "latin1"))
       placed = new Map()
+      // Where the view is: how far into its cell, and whether the current match shows.
       const cell = blocks.length ? currentCell() : 0
+      const into = blocks.length ? Math.max(0, offset - (shown.cellRow.get(cell) ?? 0)) / cellRows(cell) : 0
+      const matchRow = () => (matches[matchIndex] ? shownRow(matches[matchIndex].cell, matches[matchIndex].part, matches[matchIndex].row) : -1)
+      const matchShown = blocks.length > 0 && matchRow() >= offset && matchRow() < offset + rowsBefore
       blocks = []
       layoutFrame = frame
       blockWidth = width
@@ -873,7 +886,10 @@ export function createViewer(
       const current = matchIndex
       runSearch()
       matchIndex = Math.min(current, matches.length - 1)
-      offset = shown.cellRow.get(cell) ?? 0
+      // The same place in the new layout: as far into the cell, with the match still in view.
+      offset = (shown.cellRow.get(cell) ?? 0) + Math.min(cellRows(cell) - 1, Math.round(into * cellRows(cell)))
+      const row = matchShown ? matchRow() : -1
+      if (row !== -1 && (row < offset || row >= offset + viewRows)) offset = Math.max(0, row - Math.floor(viewRows / 3))
       layoutCost = Date.now() - began
     }
     offset = clamp(offset)
