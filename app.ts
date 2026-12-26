@@ -107,7 +107,7 @@ function readNotebook(file: string): Notebook {
   }
   if (Array.isArray(parsed?.worksheets)) fail("an nbformat 3 notebook, which nbview can't read; convert it with `jupyter nbconvert --to notebook`")
   if (!Array.isArray(parsed?.cells)) fail("not a notebook (it has no cells)")
-  return parsed
+  return { cells: parsed.cells, metadata: parsed.metadata }
 }
 
 /** Whether output holds ESC [ 2 J, which clears the screen. */

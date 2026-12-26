@@ -191,12 +191,12 @@ export function latexToText(source: string): string {
   }
 
   function command(name: string, items: Item[], script: boolean) {
-    if (name in GREEK) return void items.push({ text: GREEK[name], kind: "ord" })
-    if (name in SYMBOLS) {
+    if (Object.hasOwn(GREEK, name)) return void items.push({ text: GREEK[name], kind: "ord" })
+    if (Object.hasOwn(SYMBOLS, name)) {
       const [text, kind] = SYMBOLS[name]
       return void items.push({ text, kind })
     }
-    if (name in SPACES) return void items.push({ text: script ? "" : SPACES[name], kind: "space" })
+    if (Object.hasOwn(SPACES, name)) return void items.push({ text: script ? "" : SPACES[name], kind: "space" })
     if (OPERATORS.has(name)) return void items.push({ text: name, kind: "op" })
     if (IGNORED.has(name)) return
     if (name.length === 1 && !/[a-zA-Z]/.test(name)) {
@@ -297,7 +297,7 @@ export function latexToText(source: string): string {
         }
         end()
         while (rows.length > 1 && rows.at(-1)!.every((c) => !c)) rows.pop()
-        const [open, close] = MATRIX_BRACKETS[env] ?? ["", ""]
+        const [open, close] = Object.hasOwn(MATRIX_BRACKETS, env) ? MATRIX_BRACKETS[env] : ["", ""]
         const separator = env === "cases" ? ", " : "  "
         const body = rows.map((row) => row.filter((c, i) => c || i === 0).join(separator)).join("; ")
         return void items.push({ text: open + body + close, kind: "ord" })
@@ -335,7 +335,7 @@ export function latexToText(source: string): string {
         return void items.push({ text: join(base, script), kind: "rel" })
       }
     }
-    if (name in ACCENTS) {
+    if (Object.hasOwn(ACCENTS, name)) {
       const inner = join(argument(script), script)
       const mark = ACCENTS[name]
       // A mark on one character combines with it; on more, it follows the last.

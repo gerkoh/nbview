@@ -30,26 +30,29 @@ import { type Decoded, decodePng, pngSize } from "./png.ts"
 
 // ---------- notebook model ----------
 
+// A file's JSON is taken as it comes: nothing is assumed about it until `cellsOf` has read it into
+// cells and outputs, so a notebook that isn't quite one still shows what it has.
+export interface Notebook {
+  cells?: unknown
+  metadata?: unknown
+}
 export interface Output {
   output_type: string
-  text?: string | string[]
-  name?: string
+  // A string or a list of lines, when it's text at all.
+  text: unknown
+  name: unknown
   // Text formats are a string or a list of lines; others (widgets, JSON) are objects.
-  data?: Record<string, unknown>
-  ename?: string
-  evalue?: string
-  traceback?: string[]
-  execution_count?: number | null
+  data: Record<string, unknown> | undefined
+  ename: unknown
+  evalue: unknown
+  traceback: unknown
+  execution_count: unknown
 }
 export interface Cell {
   cell_type: "code" | "markdown" | "raw"
-  source: string | string[]
-  outputs?: Output[]
-  execution_count?: number | null
-}
-export interface Notebook {
-  cells: Cell[]
-  metadata?: any
+  source: string
+  outputs: Output[]
+  execution_count: number | null
 }
 
 /** A notebook text field, which may be a string or a list of lines; anything else is "". */
@@ -76,6 +79,34 @@ const sourceOf = (cell: Cell) => joined(cell.source).replace(/\r\n?/g, "\n")
 /** Adds rows one at a time: a spread of a very long output overflows the stack. */
 function append<T>(into: T[], rows: T[]) {
   for (const row of rows) into.push(row)
+}
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+/** An execution count as a prompt shows it: the number, or a blank. */
+const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? String(value) : " ")
+/**
+ * A notebook's cells as the viewer reads them, whatever the file holds: anything that isn't a
+ * cell is left out, a cell of an unknown type is shown raw, and outputs that aren't outputs go.
+ */
+function cellsOf(notebook: Notebook): Cell[] {
+  const cells: unknown[] = Array.isArray(notebook.cells) ? notebook.cells : []
+  return cells.filter(isObject).map((cell) => {
+    const outputs: unknown[] = Array.isArray(cell.outputs) ? cell.outputs : []
+    return {
+      cell_type: cell.cell_type === "code" ? "code" : cell.cell_type === "markdown" ? "markdown" : "raw",
+      source: joined(cell.source),
+      outputs: outputs.filter(isObject).map((output) => ({
+        output_type: typeof output.output_type === "string" ? output.output_type : "",
+        text: output.text,
+        name: output.name,
+        data: isObject(output.data) ? output.data : undefined,
+        ename: output.ename,
+        evalue: output.evalue,
+        traceback: output.traceback,
+        execution_count: output.execution_count,
+      })),
+      execution_count: typeof cell.execution_count === "number" ? cell.execution_count : null,
+    }
+  })
 }
 const lineText = (line: Line) => line.map((span) => span.text).join("")
 
@@ -218,9 +249,11 @@ export function createViewer(
   onQuit: () => void,
   { maxRows = Infinity, images = "tui" as ImageMode, slowLayout = 16 } = {},
 ) {
-  const cells = notebook.cells
-  const language: string =
-    notebook.metadata?.kernelspec?.language ?? notebook.metadata?.language_info?.name ?? "python"
+  const cells = cellsOf(notebook)
+  const metadata = isObject(notebook.metadata) ? notebook.metadata : {}
+  const kernel = isObject(metadata.kernelspec) ? metadata.kernelspec.language : undefined
+  const named = typeof kernel === "string" && kernel ? kernel : isObject(metadata.language_info) ? metadata.language_info.name : undefined
+  const language = typeof named === "string" && named ? named : "python"
 
   // Layout reads only a PNG's size, from its header; its pixels are decoded when it's drawn.
   const pictures = new Map<Output, Picture | null>()
@@ -394,13 +427,13 @@ export function createViewer(
           if (output.output_type === "error") {
             outputs.push([
               rail(accent.error),
-              { text: `${output.ename}: ${output.evalue}`, style: s({ ...accent.error, bold: true }) },
+              { text: [output.ename, output.evalue].filter((part) => typeof part === "string" && part).join(": ") || "Error", style: s({ ...accent.error, bold: true }) },
             ])
-            plainBlock(outputs, stripAnsi((output.traceback ?? []).join("\n")), accent.error, accent.error)
+            plainBlock(outputs, stripAnsi((Array.isArray(output.traceback) ? output.traceback : []).filter((line) => typeof line === "string").join("\n")), accent.error, accent.error)
             continue
           }
           if (output.output_type === "execute_result") {
-            outputs.push([{ text: `  Out[${output.execution_count ?? " "}]:`, style: s(accent.out) }])
+            outputs.push([{ text: `  Out[${count(output.execution_count)}]:`, style: s(accent.out) }])
           }
           const image = pictureOf(output)
           const table = output.data?.["text/html"] ? parseTable(joined(output.data["text/html"])) : null
@@ -528,7 +561,7 @@ export function createViewer(
       const block = blockAt(index)
       const isCollapsed = collapsed.has(index) || folded.has(index)
       const label =
-        cell.cell_type === "code" ? `In [${cell.execution_count ?? " "}]` : cell.cell_type === "markdown" ? "markdown" : "raw"
+        cell.cell_type === "code" ? `In [${count(cell.execution_count)}]` : cell.cell_type === "markdown" ? "markdown" : "raw"
       const style = cell.cell_type === "code" ? accent.code : accent.markdown
       const header: Line = [{ text: `${isCollapsed ? "▸" : "▾"} [${index + 1}] ${label}`, style: s(style) }]
       if (folded.has(index)) {

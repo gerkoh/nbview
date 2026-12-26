@@ -345,6 +345,29 @@ check("code wraps before a wide character that doesn't fit, and reads \\r\\n as 
   assert.match(text, /│ a = 1\n│ b = '(😀){13}\n│ (😀){16}\n│ 😀'\n/)
 })
 
+const broken = {
+  cells: [
+    null,
+    7,
+    { cell_type: "code", source: 5, outputs: "none", execution_count: "x" },
+    { cell_type: "mystery", source: ["kept ", "as raw"] },
+    { cell_type: "code", source: "ok = 1", execution_count: 2, outputs: [null, { output_type: "error", traceback: "oops" }, { output_type: "stream", text: { no: 1 } }, { output_type: "execute_result", data: "text" }] },
+  ],
+  metadata: { kernelspec: { language: { not: "a string" } } },
+}
+
+check("a notebook with broken cells and outputs shows what it can", () => {
+  const notebook = broken
+  const text = printNotebookWithImages(notebook, "n", 60).text.replace(/\x1b\[[0-9;]*m/g, "")
+  assert.match(text, /▾ \[1\] In \[ \]/)
+  assert.match(text, /▾ \[2\] raw ─+\n│ kept as raw/)
+  assert.match(text, /▾ \[3\] In \[2\] ─+\n│ ok = 1\n│ Error\n/)
+  const viewer = createViewer(notebook, "n", () => {})
+  const app = createTestApp({ columns: 8, rows: 2, view: viewer.view, keys: viewer.keys })
+  for (const key of ["]", "c", "o", "O", "E", "t", "/", "o", "enter", "n", "G"]) app.press(key)
+  assert.match(createTestApp({ columns: 60, rows: 6, view: viewer.view, keys: viewer.keys }).screen()[0], /3 cells · python/)
+})
+
 check("print lists each plot with its rows, for the yazi preview", () => {
   if (!existsSync(real)) return
   const { text, images } = printNotebookWithImages(JSON.parse(readFileSync(real, "utf8")), "a", 70)
