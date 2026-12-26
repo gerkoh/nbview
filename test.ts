@@ -1,7 +1,9 @@
 // Headless checks: node test.ts
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { createTestApp } from "tui"
 import { createViewer } from "./viewer.ts"
 import { decodePng, enlargePng } from "./png.ts"
@@ -388,6 +390,31 @@ check("the command line: piped output prints, and mistakes are said in one line"
     assert.match(result.stderr, message)
   }
   assert.match(run("--help").stdout, /^usage: nbview/)
+})
+
+// The native build (npm run build) checks types as it runs, so it can stop where Node goes on:
+// it is held to Node's output whenever it is there and no older than the code.
+const sources = readdirSync(".").filter((file) => file.endsWith(".ts") && file !== "test.ts")
+const native = existsSync("app") && sources.every((file) => statSync(file).mtimeMs <= statSync("app").mtimeMs)
+if (!native) console.log("skip the native build's checks: ./app is missing or older than the code (npm run build)")
+else check("the native build prints what Node prints, broken notebooks too", () => {
+  const brokenFile = join(mkdtempSync(join(tmpdir(), "nbview-")), "broken.ipynb")
+  writeFileSync(brokenFile, JSON.stringify(broken))
+  const files = ["fixtures/sample.ipynb", "fixtures/markdown.ipynb", brokenFile, ...(existsSync(real) ? [real] : [])]
+  for (const file of files) {
+    for (const width of ["40", "100"]) {
+      const args = ["--print", "--width", width, file]
+      const fromNode = spawnSync(process.execPath, ["app.ts", ...args], { encoding: "utf8", maxBuffer: 1 << 28 })
+      const fromNative = spawnSync("./app", args, { encoding: "utf8", maxBuffer: 1 << 28 })
+      assert.equal(fromNative.status, 0, `${file}: ${fromNative.stderr}`)
+      assert.ok(fromNative.stdout === fromNode.stdout, `${file} at ${width} columns prints differently`)
+    }
+  }
+  const piped = spawnSync("./app", ["fixtures/sample.ipynb"], { encoding: "utf8", timeout: 10000 })
+  assert.equal(piped.status, 0, "piped, it prints instead of waiting for keys")
+  assert.match(piped.stdout, /\[1\] markdown/)
+  assert.match(spawnSync("./app", ["--bogus"], { encoding: "utf8" }).stderr, /^nbview: Unknown option '--bogus'\nusage: nbview/)
+  assert.match(spawnSync("./app", ["package.json"], { encoding: "utf8" }).stderr, /^nbview: package\.json: not a notebook \(it has no cells\)\n$/)
 })
 
 check("print lists each plot with its rows, for the yazi preview", () => {

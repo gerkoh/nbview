@@ -137,6 +137,9 @@ npm test
 ```
 
 `test.ts` drives the viewer headless with tui's `createTestApp`, against `fixtures/sample.ipynb`.
+When `./app` is built and no older than the code, the tests also hold the native build to what Node
+prints. It checks types as it runs, so it can stop on a value Node lets through: run
+`npm run build && npm test` before relying on a change. CI does both on Linux and macOS.
 
 | File | What it does |
 | --- | --- |
